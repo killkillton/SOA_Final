@@ -1,0 +1,71 @@
+import uuid
+
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import Hotel, InventoryHold, PhysicalRoom
+from app.schemas import (
+    HoldCreateRequest,
+    HoldResponse,
+    HotelResponse,
+    InternalQuoteRequest,
+    InternalQuoteResponse,
+    PhysicalRoomResponse,
+    PhysicalRoomStatusUpdateRequest,
+)
+from app.security import verify_internal_api_key
+from app.services import (
+    _get_hotel_or_404,
+    calculate_internal_quote,
+    confirm_inventory_hold,
+    create_inventory_hold,
+    expire_inventory_hold,
+    internal_update_physical_room_status,
+    release_inventory_hold,
+)
+
+router = APIRouter(
+    prefix="/api/v1/internal",
+    tags=["internal"],
+    dependencies=[Depends(verify_internal_api_key)],
+)
+
+
+@router.get("/hotels/{hotel_id}", response_model=HotelResponse)
+def get_internal_hotel(hotel_id: uuid.UUID, db: Session = Depends(get_db)) -> Hotel:
+    return _get_hotel_or_404(db, hotel_id)
+
+
+@router.post("/quote", response_model=InternalQuoteResponse)
+def internal_quote(payload: InternalQuoteRequest, db: Session = Depends(get_db)) -> InternalQuoteResponse:
+    return calculate_internal_quote(db, payload)
+
+
+@router.post("/holds", response_model=HoldResponse, status_code=status.HTTP_201_CREATED)
+def create_hold(payload: HoldCreateRequest, db: Session = Depends(get_db)) -> InventoryHold:
+    return create_inventory_hold(db, payload)
+
+
+@router.post("/holds/{hold_id}/confirm", response_model=HoldResponse)
+def confirm_hold(hold_id: uuid.UUID, db: Session = Depends(get_db)) -> InventoryHold:
+    return confirm_inventory_hold(db, hold_id)
+
+
+@router.post("/holds/{hold_id}/release", response_model=HoldResponse)
+def release_hold(hold_id: uuid.UUID, db: Session = Depends(get_db)) -> InventoryHold:
+    return release_inventory_hold(db, hold_id)
+
+
+@router.post("/holds/{hold_id}/expire", response_model=HoldResponse)
+def expire_hold(hold_id: uuid.UUID, db: Session = Depends(get_db)) -> InventoryHold:
+    return expire_inventory_hold(db, hold_id)
+
+
+@router.patch("/physical-rooms/{physical_room_id}/status", response_model=PhysicalRoomResponse)
+def internal_update_room_status(
+    physical_room_id: uuid.UUID,
+    payload: PhysicalRoomStatusUpdateRequest,
+    db: Session = Depends(get_db),
+) -> PhysicalRoom:
+    return internal_update_physical_room_status(db, physical_room_id, payload)

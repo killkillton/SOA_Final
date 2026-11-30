@@ -1,0 +1,727 @@
+(function () {
+  const {
+    state,
+    el,
+    setChildren,
+    badge,
+    formatVnd,
+    isoDateOffset,
+    formatDateTime,
+    showToast,
+    apiRequest,
+    openModal,
+    closeModal,
+    openDrawer,
+    closeDrawer,
+  } = window.StayApp;
+
+  let staffTab = "stays";
+  let stayFilter = "ALL";
+  let selectedHotelId = "";
+
+  async function loadHotelRoomCatalog(hotelId) {
+    if (!hotelId) return { roomTypes: [], physicalRooms: [], ratePlansByRt: {} };
+    const roomTypes = await apiRequest("GET", `/api/v1/hotels/${hotelId}/room-types`, { silentError: true }).catch(() => []);
+    const physicalNested = await Promise.all(
+      roomTypes.map((rt) =>
+        apiRequest("GET", `/api/v1/room-types/${rt.room_type_id}/physical-rooms`, { silentError: true }).catch(() => [])
+      )
+    );
+    const rateNested = await Promise.all(
+      roomTypes.map((rt) =>
+        apiRequest("GET", `/api/v1/room-types/${rt.room_type_id}/rate-plans`, { silentError: true }).catch(() => [])
+      )
+    );
+    const physicalRooms = [];
+    const ratePlansByRt = {};
+    roomTypes.forEach((rt, i) => {
+      ratePlansByRt[rt.room_type_id] = rateNested[i];
+      physicalNested[i].forEach((pr) => {
+        physicalRooms.push({ ...pr, room_type_name: rt.name });
+      });
+    });
+    return { roomTypes, physicalRooms, ratePlansByRt };
+  }
+
+  async function openWalkInModal(hotelId, onDone) {
+    const { roomTypes, ratePlansByRt } = await loadHotelRoomCatalog(hotelId);
+    if (!roomTypes.length) {
+      showToast("This property has no room types configured yet.", "error");
+      return;
+    }
+
+    const rtSelect = el(
+      "select",
+      {},
+      roomTypes.map((rt) => el("option", { value: rt.room_type_id, text: `${rt.name} (${formatVnd(rt.base_price)}/night)` }))
+    );
+    const rpSelect = el("select");
+
+    function populateRates() {
+      const plans = ratePlansByRt[rtSelect.value] || [];
+      setChildren(
+        rpSelect,
+        plans.length
+          ? plans.map((rp) => el("option", { value: rp.rate_plan_id, text: rp.name }))
+          : el("option", { value: "", text: "No rate plans available" })
+      );
+    }
+    rtSelect.addEventListener("change", populateRates);
+    populateRates();
+
+    const ciIn = el("input", { type: "date", value: isoDateOffset(0) });
+    const coIn = el("input", { type: "date", value: isoDateOffset(1) });
+    const nameIn = el("input", { type: "text", placeholder: "Walk-in guest name" });
+    const phoneIn = el("input", { type: "text", placeholder: "0911222333" });
+    const paidIn = el("input", { type: "number", min: 0, value: 0 });
+    const btn = el("button", { type: "button", className: "btn btn-primary", text: "Create Walk-In Booking" });
+
+    btn.onclick = async () => {
+      if (!rpSelect.value) {
+        showToast("Please create a rate plan for this room type first.", "error");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const bk = await apiRequest("POST", "/api/v1/bookings/walk-in", {
+          body: {
+            hotel_id: hotelId,
+            check_in_date: ciIn.value,
+            check_out_date: coIn.value,
+            primary_guest_name: nameIn.value.trim(),
+            primary_guest_phone: phoneIn.value.trim(),
+            paid_amount: Number(paidIn.value || 0),
+            items: [
+              {
+                room_type_id: rtSelect.value,
+                rate_plan_id: rpSelect.value,
+                rooms_count: 1,
+                num_adults: 1,
+                num_children: 0,
+              },
+            ],
+          },
+        });
+        showToast(`Walk-in ${bk.booking_code} confirmed (Total ${formatVnd(bk.total_amount)}).`, "success");
+        closeModal();
+        onDone();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    openModal(
+      "New Walk-In Reservation (0% Commission)",
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Room Type" }), rtSelect),
+          el("div", { className: "field" }, el("label", { text: "Rate Plan" }), rpSelect),
+          el("div", { className: "field" }, el("label", { text: "Check-in" }), ciIn),
+          el("div", { className: "field" }, el("label", { text: "Check-out" }), coIn),
+          el("div", { className: "field" }, el("label", { text: "Guest Name" }), nameIn),
+          el("div", { className: "field" }, el("label", { text: "Guest Phone" }), phoneIn),
+          el("div", { className: "field" }, el("label", { text: "Collected at Desk (VND)" }), paidIn)
+        ),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          btn
+        )
+      ),
+      { wide: true }
+    );
+  }
+
+  async function openStayDrawer(stayId, bookingMap, onChanged) {
+    const body = el("div", {}, el("p", { className: "muted", text: "Loading stay details..." }));
+    openDrawer("Stay Operations", body);
+
+    async function refreshDrawer() {
+      const stay = await apiRequest("GET", `/api/v1/stays/${stayId}`);
+      const booking = bookingMap[stay.booking_id] || null;
+      const { physicalRooms } = await loadHotelRoomCatalog(stay.hotel_id);
+      const availRooms = physicalRooms.filter((r) => r.status === "AVAILABLE");
+      const currentRoom = physicalRooms.find((r) => r.physical_room_id === stay.current_physical_room_id);
+
+      const sections = [];
+      const unpaidBooking = booking ? Math.max(0, booking.total_amount - booking.paid_amount) : 0;
+
+      sections.push(
+        el(
+          "div",
+          { className: "summary-box" },
+          el(
+            "div",
+            { className: "row-between" },
+            el("strong", { text: booking ? `${booking.booking_code} — ${booking.primary_guest_name}` : `Stay ${stay.stay_id.slice(0, 8)}` }),
+            badge(stay.status)
+          ),
+          el("div", { className: "muted", style: "margin-top:4px", text: `Voucher QR: ${stay.voucher_qr_code || "-"} | Room: ${currentRoom ? `#${currentRoom.room_number} (${currentRoom.room_type_name})` : "Unassigned"}` }),
+          el("div", { className: "row-gap-sm", style: "margin-top:8px" },
+            badge(`Deposit: ${stay.deposit_status} (${formatVnd(stay.incidental_deposit_amount)})`, "info"),
+            badge(`Folio Due: ${formatVnd(stay.folio_balance_due)}`, stay.folio_balance_due > 0 ? "warning" : "success")
+          )
+        )
+      );
+
+      if (stay.status === "WAITING") {
+        if (unpaidBooking > 0 && booking) {
+          const collectBtn = el("button", {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            text: `Collect Balance (${formatVnd(unpaidBooking)} CASH)`,
+          });
+          collectBtn.onclick = async () => {
+            collectBtn.disabled = true;
+            try {
+              await apiRequest("POST", "/api/v1/payments/init", {
+                body: { booking_id: booking.booking_id, payment_stage: "BALANCE", gateway: "CASH", amount: unpaidBooking },
+              });
+              booking.paid_amount = booking.total_amount;
+              showToast("Remaining room balance collected!", "success");
+              await refreshDrawer();
+              onChanged();
+            } finally {
+              collectBtn.disabled = false;
+            }
+          };
+          sections.push(
+            el(
+              "div",
+              { className: "card", style: "border-color:#fcd34d;background:#fffbeb" },
+              el("strong", { text: "Unpaid Room Balance" }),
+              el("p", { className: "muted", text: `${formatVnd(unpaidBooking)} must be collected before physical room check-in.` }),
+              collectBtn
+            )
+          );
+        }
+
+        const roomSelect = el(
+          "select",
+          {},
+          availRooms.length
+            ? availRooms.map((r) => el("option", { value: r.physical_room_id, text: `Room ${r.room_number} — ${r.room_type_name}` }))
+            : el("option", { value: "", text: "No AVAILABLE physical rooms" })
+        );
+        const depositIn = el("input", { type: "number", min: 0, step: 100000, value: 500000 });
+        const guestNameIn = el("input", { type: "text", value: booking?.primary_guest_name || "" });
+        const docTypeSel = el(
+          "select",
+          {},
+          el("option", { value: "CCCD", text: "CCCD (National ID)" }),
+          el("option", { value: "PASSPORT", text: "Passport" }),
+          el("option", { value: "STUDENT_ID", text: "Student ID" })
+        );
+        const docNumIn = el("input", { type: "text", placeholder: "e.g. 079203001234" });
+        const natIn = el("input", { type: "text", value: "Vietnam" });
+
+        const checkInBtn = el("button", { type: "button", className: "btn btn-success", text: "Complete Check-In" });
+        checkInBtn.onclick = async () => {
+          if (!roomSelect.value) {
+            showToast("No AVAILABLE physical room to assign.", "error");
+            return;
+          }
+          checkInBtn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/check-in`, {
+              body: {
+                physical_room_id: roomSelect.value,
+                incidental_deposit_amount: Number(depositIn.value || 0),
+                guests: [
+                  {
+                    full_name: guestNameIn.value.trim(),
+                    id_document_type: docTypeSel.value,
+                    id_document_number: docNumIn.value.trim(),
+                    nationality: natIn.value.trim(),
+                    is_primary_guest: true,
+                  },
+                ],
+              },
+            });
+            showToast("Guest checked in successfully!", "success");
+            await refreshDrawer();
+            onChanged();
+          } finally {
+            checkInBtn.disabled = false;
+          }
+        };
+
+        sections.push(
+          el(
+            "div",
+            { className: "card" },
+            el("h4", { className: "card-title", style: "margin-bottom:12px", text: "Assign Room & Declare Guest ID" }),
+            el(
+              "div",
+              { className: "form-grid" },
+              el("div", { className: "field" }, el("label", { text: "Assign Room" }), roomSelect),
+              el("div", { className: "field" }, el("label", { text: "Incidental Deposit (VND)" }), depositIn),
+              el("div", { className: "field" }, el("label", { text: "Primary Guest Name" }), guestNameIn),
+              el("div", { className: "field" }, el("label", { text: "Document Type" }), docTypeSel),
+              el("div", { className: "field" }, el("label", { text: "Document Number (AES encrypted)" }), docNumIn),
+              el("div", { className: "field" }, el("label", { text: "Nationality" }), natIn)
+            ),
+            el("div", { style: "margin-top:14px" }, checkInBtn)
+          )
+        );
+      }
+
+      if (stay.guests?.length) {
+        sections.push(
+          el(
+            "div",
+            { className: "card" },
+            el("h4", { className: "card-title", style: "margin-bottom:8px", text: "Registered Guests (Masked PII)" }),
+            el(
+              "div",
+              { className: "table-wrap" },
+              el(
+                "table",
+                {},
+                el("thead", {}, el("tr", {}, el("th", { text: "Guest" }), el("th", { text: "Doc" }), el("th", { text: "Masked ID" }), el("th", { text: "Nationality" }))),
+                el(
+                  "tbody",
+                  {},
+                  stay.guests.map((g) =>
+                    el("tr", {}, el("td", { text: g.full_name }), el("td", { text: g.id_document_type }), el("td", { text: g.id_document_masked }), el("td", { text: g.nationality }))
+                  )
+                )
+              )
+            )
+          )
+        );
+      }
+
+      if (stay.status === "CHECKED_IN") {
+        const moveSelect = el(
+          "select",
+          {},
+          availRooms.length
+            ? availRooms.map((r) => el("option", { value: r.physical_room_id, text: `Room ${r.room_number} — ${r.room_type_name}` }))
+            : el("option", { value: "", text: "No spare AVAILABLE rooms" })
+        );
+        const moveBtn = el("button", { type: "button", className: "btn btn-secondary", text: "Move Room" });
+        moveBtn.onclick = async () => {
+          if (!moveSelect.value) return;
+          moveBtn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/move-room`, {
+              body: { new_physical_room_id: moveSelect.value, reason: "MAINTENANCE_MOVE", old_room_status: "MAINTENANCE" },
+            });
+            showToast("Room assignment updated.", "success");
+            await refreshDrawer();
+            onChanged();
+          } finally {
+            moveBtn.disabled = false;
+          }
+        };
+
+        sections.push(
+          el(
+            "div",
+            { className: "card" },
+            el("h4", { className: "card-title", style: "margin-bottom:10px", text: "Relocate Guest Room" }),
+            el("div", { className: "row-gap-sm" }, el("div", { style: "flex:1" }, moveSelect), moveBtn)
+          )
+        );
+
+        const itemTypeSel = el(
+          "select",
+          {},
+          el("option", { value: "MINIBAR", text: "Minibar" }),
+          el("option", { value: "SERVICE", text: "Room Service" }),
+          el("option", { value: "DAMAGE_FEE", text: "Damage Fee" }),
+          el("option", { value: "LATE_CHECKOUT_FEE", text: "Late Checkout Fee" }),
+          el("option", { value: "PAYMENT", text: "Record Cash Payment" })
+        );
+        const descIn = el("input", { type: "text", placeholder: "Description" });
+        const amtIn = el("input", { type: "number", min: 1, value: 150000 });
+        const payNowCheck = el("input", { type: "checkbox", checked: true });
+        const addFolioBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Add Item" });
+
+        addFolioBtn.onclick = async () => {
+          addFolioBtn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/folio-items`, {
+              body: {
+                item_type: itemTypeSel.value,
+                description: descIn.value.trim() || itemTypeSel.value,
+                amount: Number(amtIn.value),
+                record_payment: itemTypeSel.value === "PAYMENT" ? payNowCheck.checked : false,
+                gateway: "CASH",
+              },
+            });
+            showToast("Folio updated.", "success");
+            await refreshDrawer();
+          } finally {
+            addFolioBtn.disabled = false;
+          }
+        };
+
+        sections.push(
+          el(
+            "div",
+            { className: "card" },
+            el("h4", { className: "card-title", style: "margin-bottom:10px", text: "Folio & Incidentals" }),
+            stay.folio_items?.length
+              ? el(
+                  "div",
+                  { className: "table-wrap", style: "margin-bottom:12px" },
+                  el(
+                    "table",
+                    {},
+                    el("thead", {}, el("tr", {}, el("th", { text: "Type" }), el("th", { text: "Description" }), el("th", { text: "Amount" }))),
+                    el("tbody", {}, stay.folio_items.map((f) => el("tr", {}, el("td", { text: f.item_type }), el("td", { text: f.description }), el("td", { text: formatVnd(f.amount) }))))
+                  )
+                )
+              : el("p", { className: "muted", text: "No extra folio charges yet." }),
+            el(
+              "div",
+              { className: "form-grid" },
+              el("div", { className: "field" }, el("label", { text: "Item Type" }), itemTypeSel),
+              el("div", { className: "field" }, el("label", { text: "Description" }), descIn),
+              el("div", { className: "field" }, el("label", { text: "Amount (VND)" }), amtIn)
+            ),
+            el("div", { className: "row-between", style: "margin-top:10px" }, el("label", { className: "check-label" }, payNowCheck, "Log cash settlement (for Payment)"), addFolioBtn)
+          )
+        );
+
+        const settleWrap = el("div", { className: "card" });
+        const settleTitle = el("h4", { className: "card-title", style: "margin-bottom:10px", text: "Deposit Settlement & Check-Out" });
+        settleWrap.appendChild(settleTitle);
+
+        if (stay.deposit_status === "HELD") {
+          const actionSel = el(
+            "select",
+            {},
+            el("option", { value: "REFUND", text: `Refund Full Deposit (${formatVnd(stay.incidental_deposit_amount)})` }),
+            el("option", { value: "DEDUCT", text: "Deduct Charges from Deposit" })
+          );
+          const dedIn = el("input", { type: "number", min: 0, max: stay.incidental_deposit_amount, value: stay.folio_balance_due || 0 });
+          const settleBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Settle Deposit" });
+          settleBtn.onclick = async () => {
+            settleBtn.disabled = true;
+            try {
+              await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/settle-deposit`, {
+                body: { action: actionSel.value, deducted_amount: actionSel.value === "DEDUCT" ? Number(dedIn.value || 0) : 0 },
+              });
+              showToast("Incidental deposit settled.", "success");
+              await refreshDrawer();
+              onChanged();
+            } finally {
+              settleBtn.disabled = false;
+            }
+          };
+          settleWrap.append(
+            el("div", { className: "form-grid" },
+              el("div", { className: "field" }, el("label", { text: "Deposit Action" }), actionSel),
+              el("div", { className: "field" }, el("label", { text: "Deduct Amount (VND)" }), dedIn)
+            ),
+            el("div", { style: "margin-top:10px;margin-bottom:14px" }, settleBtn)
+          );
+        }
+
+        const coBtn = el("button", { type: "button", className: "btn btn-primary", text: "Complete Check-Out" });
+        coBtn.onclick = async () => {
+          coBtn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/check-out`, { body: {} });
+            showToast("Guest checked out and room queued for cleaning!", "success");
+            closeDrawer();
+            onChanged();
+          } finally {
+            coBtn.disabled = false;
+          }
+        };
+        settleWrap.appendChild(coBtn);
+        sections.push(settleWrap);
+      }
+
+      if (stay.assignments?.length) {
+        sections.push(
+          el(
+            "div",
+            { className: "card" },
+            el("h4", { className: "card-title", style: "margin-bottom:8px", text: "Room Assignment Log" }),
+            el(
+              "div",
+              { className: "table-wrap" },
+              el(
+                "table",
+                {},
+                el("thead", {}, el("tr", {}, el("th", { text: "Room" }), el("th", { text: "Reason" }), el("th", { text: "From" }), el("th", { text: "To" }))),
+                el(
+                  "tbody",
+                  {},
+                  stay.assignments.map((a) => {
+                    const rm = physicalRooms.find((r) => r.physical_room_id === a.physical_room_id);
+                    return el("tr", {}, el("td", { text: rm ? `#${rm.room_number}` : a.physical_room_id.slice(0, 8) }), el("td", { text: a.reason }), el("td", { text: formatDateTime(a.assigned_from) }), el("td", { text: a.assigned_to ? formatDateTime(a.assigned_to) : "Active" }));
+                  })
+                )
+              )
+            )
+          )
+        );
+      }
+
+      setChildren(body, sections);
+    }
+
+    await refreshDrawer();
+  }
+
+  async function renderFrontDeskView(root) {
+    const container = el("div", { className: "container" });
+    root.replaceChildren(container);
+
+    if (!state.user || !["HOTEL_STAFF", "HOTEL_PARTNER", "ADMIN"].includes(state.user.role)) {
+      container.appendChild(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("h2", { text: "Front Desk Mini-PMS" }),
+          el("p", { className: "muted", text: "Sign in with a Hotel Staff, Partner, or Admin account to check guests in, manage folios, and issue VAT invoices." }),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Switch Account / Sign In",
+            onClick: () => window.StayAppShell.openAuthModal(() => renderFrontDeskView(root)),
+          })
+        )
+      );
+      return;
+    }
+
+    let hotels = [];
+    if (["HOTEL_PARTNER", "ADMIN"].includes(state.user.role)) {
+      hotels = await apiRequest("GET", "/api/v1/hotels/mine", { silentError: true }).catch(() => []);
+    }
+    if (!selectedHotelId) {
+      selectedHotelId = state.user.hotel_id || (hotels[0] ? hotels[0].hotel_id : "");
+    }
+
+    const hotelPicker = hotels.length
+      ? el(
+          "select",
+          { style: "width:auto;min-width:220px" },
+          hotels.map((h) => el("option", { value: h.hotel_id, text: `${h.name} (${h.city})` }))
+        )
+      : null;
+    if (hotelPicker && selectedHotelId) {
+      hotelPicker.value = selectedHotelId;
+      hotelPicker.addEventListener("change", () => {
+        selectedHotelId = hotelPicker.value;
+        renderFrontDeskView(root);
+      });
+    }
+
+    const qrInput = el("input", { type: "text", placeholder: "Scan / paste QR voucher code", style: "width:220px" });
+    const qrBtn = el("button", { type: "button", className: "btn btn-secondary", text: "QR Lookup" });
+
+    container.appendChild(
+      el(
+        "div",
+        { className: "page-header" },
+        el("div", {}, el("h1", { className: "page-title", text: "Front Desk & Stay Operations" }), el("p", { className: "page-subtitle", text: "Manage arrivals, room assignments, guest folios, check-outs, and VAT invoices." })),
+        el(
+          "div",
+          { className: "row-gap-sm" },
+          hotelPicker,
+          qrInput,
+          qrBtn,
+          selectedHotelId
+            ? el("button", {
+                type: "button",
+                className: "btn btn-primary",
+                text: "+ Walk-In",
+                onClick: () => openWalkInModal(selectedHotelId, () => renderFrontDeskView(root)),
+              })
+            : null
+        )
+      )
+    );
+
+    const bookings = await apiRequest("GET", "/api/v1/bookings/me", { silentError: true }).catch(() => []);
+    const bookingMap = {};
+    bookings.forEach((b) => {
+      bookingMap[b.booking_id] = b;
+    });
+
+    qrBtn.onclick = async () => {
+      if (!qrInput.value.trim()) return;
+      const stay = await apiRequest("GET", `/api/v1/stays/by-qr/${encodeURIComponent(qrInput.value.trim())}`);
+      openStayDrawer(stay.stay_id, bookingMap, () => renderFrontDeskView(root));
+    };
+
+    const subtabBar = el("div", { className: "subtabs" });
+    const tabContent = el("div");
+    container.append(subtabBar, tabContent);
+
+    async function renderSubTab() {
+      setChildren(
+        subtabBar,
+        [
+          ["stays", "Stays & Arrivals"],
+          ["bookings", "Bookings & VAT Desk"],
+        ].map(([id, label]) =>
+          el("button", {
+            type: "button",
+            className: `subtab ${staffTab === id ? "active" : ""}`,
+            text: label,
+            onClick: () => {
+              staffTab = id;
+              renderSubTab();
+            },
+          })
+        )
+      );
+
+      if (staffTab === "stays") {
+        const query = selectedHotelId ? `?hotel_id=${encodeURIComponent(selectedHotelId)}` : "";
+        const stays = await apiRequest("GET", `/api/v1/stays${query}`, { silentError: true }).catch(() => []);
+        const filterChips = [
+          ["ALL", "All Stays"],
+          ["WAITING", "Waiting Check-In"],
+          ["CHECKED_IN", "In-House"],
+          ["CHECKED_OUT", "Checked Out"],
+        ].map(([key, label]) =>
+          el("button", {
+            type: "button",
+            className: `chip ${stayFilter === key ? "active" : ""}`,
+            text: label,
+            onClick: () => {
+              stayFilter = key;
+              renderSubTab();
+            },
+          })
+        );
+
+        const shown = stayFilter === "ALL" ? stays : stays.filter((s) => s.status === stayFilter);
+        tabContent.replaceChildren(
+          el("div", { className: "chip-row", style: "margin-bottom:14px" }, filterChips),
+          shown.length
+            ? el(
+                "div",
+                { className: "card table-wrap" },
+                el(
+                  "table",
+                  {},
+                  el("thead", {}, el("tr", {}, el("th", { text: "Booking / Guest" }), el("th", { text: "Voucher QR" }), el("th", { text: "Status" }), el("th", { text: "Deposit" }), el("th", { text: "Folio Due" }), el("th", { text: "Action" }))),
+                  el(
+                    "tbody",
+                    {},
+                    shown.map((s) => {
+                      const bk = bookingMap[s.booking_id];
+                      return el(
+                        "tr",
+                        {},
+                        el("td", {}, el("strong", { text: bk ? bk.booking_code : s.stay_id.slice(0, 8) }), el("div", { className: "muted", text: bk ? bk.primary_guest_name : "-" })),
+                        el("td", { text: s.voucher_qr_code || "-" }),
+                        el("td", {}, badge(s.status)),
+                        el("td", {}, badge(s.deposit_status)),
+                        el("td", { text: formatVnd(s.folio_balance_due) }),
+                        el(
+                          "td",
+                          {},
+                          el("button", {
+                            type: "button",
+                            className: "btn btn-primary btn-sm",
+                            text: "Manage Stay",
+                            onClick: () => openStayDrawer(s.stay_id, bookingMap, () => renderFrontDeskView(root)),
+                          })
+                        )
+                      );
+                    })
+                  )
+                )
+              )
+            : el("div", { className: "empty-state", text: "No stays found matching this filter." })
+        );
+      } else {
+        const scopedBookings = selectedHotelId ? bookings.filter((b) => b.hotel_id === selectedHotelId) : bookings;
+        const vatLists = await Promise.all(
+          scopedBookings.map((b) =>
+            apiRequest("GET", `/api/v1/vat-invoices/booking/${b.booking_id}`, { silentError: true }).catch(() => [])
+          )
+        );
+        tabContent.replaceChildren(
+          scopedBookings.length
+            ? el(
+                "div",
+                { className: "card table-wrap" },
+                el(
+                  "table",
+                  {},
+                  el("thead", {}, el("tr", {}, el("th", { text: "Booking" }), el("th", { text: "Dates" }), el("th", { text: "Status" }), el("th", { text: "Paid / Total" }), el("th", { text: "VAT Invoice" }), el("th", { text: "Actions" }))),
+                  el(
+                    "tbody",
+                    {},
+                    scopedBookings.map((b, idx) => {
+                      const vat = vatLists[idx].find((v) => v.issuer_type === "HOTEL_TO_CUSTOMER") || vatLists[idx][0];
+                      const canNoShow = ["CONFIRMED", "PARTIALLY_PAID"].includes(b.status);
+                      const canIssueVat = vat && vat.status === "REGISTERED" && b.status === "COMPLETED";
+                      return el(
+                        "tr",
+                        {},
+                        el("td", {}, el("strong", { text: b.booking_code }), el("div", { className: "muted", text: `${b.primary_guest_name} (${b.primary_guest_phone})` })),
+                        el("td", { text: `${b.check_in_date} -> ${b.check_out_date}` }),
+                        el("td", {}, badge(b.status)),
+                        el("td", { text: `${formatVnd(b.paid_amount)} / ${formatVnd(b.total_amount)}` }),
+                        el("td", {}, vat ? badge(`${vat.status} (${vat.buyer_tax_code})`) : el("span", { className: "muted", text: "None" })),
+                        el(
+                          "td",
+                          {},
+                          el(
+                            "div",
+                            { className: "row-gap-sm" },
+                            canIssueVat
+                              ? el("button", {
+                                  type: "button",
+                                  className: "btn btn-success btn-sm",
+                                  text: "Issue VAT",
+                                  onClick: async () => {
+                                    await apiRequest("POST", `/api/v1/vat-invoices/${vat.invoice_id}/issue`, { body: {} });
+                                    showToast("Official VAT invoice issued!", "success");
+                                    renderSubTab();
+                                  },
+                                })
+                              : null,
+                            canNoShow
+                              ? el("button", {
+                                  type: "button",
+                                  className: "btn btn-ghost btn-sm",
+                                  style: "color:var(--danger)",
+                                  text: "No-Show",
+                                  onClick: async () => {
+                                    await apiRequest("POST", `/api/v1/bookings/${b.booking_id}/no-show`, {
+                                      body: { reason: "Guest did not arrive at front desk" },
+                                    });
+                                    showToast(`${b.booking_code} marked NO_SHOW.`, "info");
+                                    renderFrontDeskView(root);
+                                  },
+                                })
+                              : null
+                          )
+                        )
+                      );
+                    })
+                  )
+                )
+              )
+            : el("div", { className: "empty-state", text: "No bookings found for this property." })
+        );
+      }
+    }
+
+    await renderSubTab();
+  }
+
+  window.StayStaffViews = {
+    renderFrontDeskView,
+  };
+})();

@@ -1,0 +1,264 @@
+from datetime import date, timedelta
+import uuid
+
+INTERNAL_HEADERS = {"X-Internal-API-Key": "dev-internal-key"}
+
+
+def _seed_active_hotel_and_inventory(svc):
+    partner = svc.set_actor(role="HOTEL_PARTNER", email="partner@hotel.vn")
+    hotel_resp = svc.client.post(
+        "/api/v1/hotels",
+        json={
+            "name": "Riverside Palace",
+            "tax_code": "0311223344",
+            "city": "Ho Chi Minh",
+            "address": "18 Ton Duc Thang",
+            "star_rating": 4,
+        },
+    )
+    assert hotel_resp.status_code == 201
+    hotel_id = hotel_resp.json()["hotel_id"]
+    assert hotel_resp.json()["status"] == "PENDING"
+
+    svc.set_actor(role="CUSTOMER")
+    assert svc.client.get("/api/v1/hotels").json() == []
+    assert (
+        svc.client.patch(
+            f"/api/v1/admin/hotels/{hotel_id}/status",
+            json={"status": "ACTIVE"},
+        ).status_code
+        == 403
+    )
+
+    svc.set_actor(role="ADMIN")
+    assert (
+        svc.client.patch(
+            f"/api/v1/admin/hotels/{hotel_id}/status",
+            json={"status": "ACTIVE"},
+        ).status_code
+        == 200
+    )
+    assert (
+        svc.client.patch(
+            f"/api/v1/admin/hotels/{hotel_id}/commission",
+            json={"commission_rate": "0.1500"},
+        ).status_code
+        == 200
+    )
+
+    svc.set_actor(role="HOTEL_PARTNER", user_id=partner.user_id)
+    rt = svc.client.post(
+        f"/api/v1/hotels/{hotel_id}/room-types",
+        json={
+            "name": "Deluxe Room",
+            "max_adults": 2,
+            "max_children": 1,
+            "base_price": 1_000_000,
+            "total_rooms": 5,
+            "is_accessible": True,
+            "has_workspace": True,
+        },
+    )
+    assert rt.status_code == 201
+    room_type_id = rt.json()["room_type_id"]
+
+    pr = svc.client.post(
+        f"/api/v1/room-types/{room_type_id}/physical-rooms",
+        json={"room_number": "101", "floor": 1, "is_near_elevator": False},
+    )
+    assert pr.status_code == 201
+    physical_room_id = pr.json()["physical_room_id"]
+
+    std_rp = svc.client.post(
+        f"/api/v1/room-types/{room_type_id}/rate-plans",
+        json={
+            "name": "Standard Flexible",
+            "target_segment": None,
+            "price_modifier": 0,
+            "is_refundable": True,
+            "free_cancel_hours": 24,
+        },
+    )
+    assert std_rp.status_code == 201
+
+    stu_rp = svc.client.post(
+        f"/api/v1/room-types/{room_type_id}/rate-plans",
+        json={
+            "name": "Student Deal",
+            "target_segment": "STUDENT",
+            "price_modifier": -100_000,
+            "is_refundable": False,
+        },
+    )
+    assert stu_rp.status_code == 201
+
+    checkin = date.today() + timedelta(days=5)
+    checkout = checkin + timedelta(days=2)
+    cal = svc.client.put(
+        f"/api/v1/room-types/{room_type_id}/calendar",
+        json={
+            "start_date": checkin.isoformat(),
+            "end_date": (checkout - timedelta(days=1)).isoformat(),
+            "allotment": 3,
+            "is_stop_sell": False,
+        },
+    )
+    assert cal.status_code == 200
+
+    return {
+        "hotel_id": hotel_id,
+        "room_type_id": room_type_id,
+        "physical_room_id": physical_room_id,
+        "std_rate_plan_id": std_rp.json()["rate_plan_id"],
+        "stu_rate_plan_id": stu_rp.json()["rate_plan_id"],
+        "checkin": checkin,
+        "checkout": checkout,
+    }
+
+
+def test_search_pricing_and_segment_visibility(load_service):
+    with load_service("services/room-inventory-service") as svc:
+        assert svc.client.get("/health").status_code == 200
+        seed = _seed_active_hotel_and_inventory(svc)
+
+        svc.clear_actor()
+        anon_resp = svc.client.get(
+            "/api/v1/search/rooms",
+            params={
+                "city": "Ho Chi Minh",
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 1,
+                "num_adults": 2,
+                "num_children": 0,
+            },
+        )
+        assert anon_resp.status_code == 200
+        hotels = anon_resp.json()
+        assert len(hotels) == 1
+        plans = hotels[0]["room_types"][0]["rate_plans"]
+        assert [p["name"] for p in plans] == ["Standard Flexible"]
+        assert plans[0]["price"] == {
+            "nights": 2,
+            "room_subtotal": 2_000_000,
+            "service_charge": 100_000,
+            "vat_amount": 210_000,
+            "total_amount": 2_310_000,
+        }
+
+        svc.set_actor(role="CUSTOMER", customer_segment="STUDENT", student_verified=True)
+        stu_resp = svc.client.get(
+            "/api/v1/search/rooms",
+            params={
+                "city": "Ho Chi Minh",
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+            },
+        )
+        assert stu_resp.status_code == 200
+        stu_names = {p["name"] for p in stu_resp.json()[0]["room_types"][0]["rate_plans"]}
+        assert stu_names == {"Standard Flexible", "Student Deal"}
+
+
+def test_holds_and_physical_room_lifecycle(load_service):
+    with load_service("services/room-inventory-service") as svc:
+        seed = _seed_active_hotel_and_inventory(svc)
+        booking_id = str(uuid.uuid4())
+
+        quote = svc.client.post(
+            "/api/v1/internal/quote",
+            headers=INTERNAL_HEADERS,
+            json={
+                "hotel_id": seed["hotel_id"],
+                "room_type_id": seed["room_type_id"],
+                "rate_plan_id": seed["std_rate_plan_id"],
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 2,
+                "num_adults": 2,
+                "num_children": 0,
+            },
+        )
+        assert quote.status_code == 200
+        assert quote.json()["price"]["total_amount"] == 4_620_000
+
+        hold = svc.client.post(
+            "/api/v1/internal/holds",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": booking_id,
+                "room_type_id": seed["room_type_id"],
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 2,
+            },
+        )
+        assert hold.status_code == 201
+        hold_id = hold.json()["hold_id"]
+
+        over_hold = svc.client.post(
+            "/api/v1/internal/holds",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(uuid.uuid4()),
+                "room_type_id": seed["room_type_id"],
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 2,
+            },
+        )
+        assert over_hold.status_code == 409
+
+        assert (
+            svc.client.post(f"/api/v1/internal/holds/{hold_id}/release", headers=INTERNAL_HEADERS).json()[
+                "status"
+            ]
+            == "RELEASED"
+        )
+
+        # Release returns allotment to 3, so holding 2 again must succeed and can be confirmed.
+        second_hold = svc.client.post(
+            "/api/v1/internal/holds",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(uuid.uuid4()),
+                "room_type_id": seed["room_type_id"],
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 2,
+            },
+        )
+        assert second_hold.status_code == 201
+        assert (
+            svc.client.post(
+                f"/api/v1/internal/holds/{second_hold.json()['hold_id']}/confirm",
+                headers=INTERNAL_HEADERS,
+            ).json()["status"]
+            == "CONFIRMED"
+        )
+
+        pr_id = seed["physical_room_id"]
+        assert (
+            svc.client.patch(
+                f"/api/v1/internal/physical-rooms/{pr_id}/status",
+                headers=INTERNAL_HEADERS,
+                json={"status": "OCCUPIED"},
+            ).status_code
+            == 200
+        )
+        assert (
+            svc.client.patch(
+                f"/api/v1/internal/physical-rooms/{pr_id}/status",
+                headers=INTERNAL_HEADERS,
+                json={"status": "CLEANING"},
+            ).status_code
+            == 200
+        )
+        assert (
+            svc.client.patch(
+                f"/api/v1/internal/physical-rooms/{pr_id}/status",
+                headers=INTERNAL_HEADERS,
+                json={"status": "AVAILABLE"},
+            ).status_code
+            == 200
+        )

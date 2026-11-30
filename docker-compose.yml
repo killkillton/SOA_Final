@@ -38,6 +38,20 @@ services:
     networks:
       - hotel_booking_net
 
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: hotel-redisinsight
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${REDISINSIGHT_PORT:-5540}:5540"
+    volumes:
+      - redisinsight_data:/data
+    networks:
+      - hotel_booking_net
+
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     container_name: hotel-rabbitmq
@@ -83,9 +97,269 @@ services:
     networks:
       - hotel_booking_net
 
+  room-inventory-service:
+    build: ./services/room-inventory-service
+    container_name: hotel-room-inventory-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      auth-user-service:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${ROOM_INVENTORY_DB_NAME:-room_inventory_db}
+      REDIS_URL: redis://redis:6379/0
+      AUTH_SERVICE_URL: http://auth-user-service:8001
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      VAT_RATE: ${VAT_RATE:-0.10}
+    ports:
+      - "${ROOM_INVENTORY_SERVICE_PORT:-8002}:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - hotel_booking_net
+
+  notification-service:
+    build: ./services/notification-service
+    container_name: hotel-notification-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      auth-user-service:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${NOTIFICATION_DB_NAME:-notification_db}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+      AUTH_SERVICE_URL: http://auth-user-service:8001
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      ENABLE_MQ_CONSUMER: "true"
+    ports:
+      - "${NOTIFICATION_SERVICE_PORT:-8006}:8006"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - hotel_booking_net
+
+  reservation-booking-service:
+    build: ./services/reservation-booking-service
+    container_name: hotel-reservation-booking-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      auth-user-service:
+        condition: service_healthy
+      room-inventory-service:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${RESERVATION_DB_NAME:-reservation_db}
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+      AUTH_SERVICE_URL: http://auth-user-service:8001
+      ROOM_SERVICE_URL: http://room-inventory-service:8002
+      PAYMENT_SERVICE_URL: http://payment-settlement-service:8004
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      ENABLE_MQ_CONSUMER: "true"
+    ports:
+      - "${RESERVATION_SERVICE_PORT:-8003}:8003"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - hotel_booking_net
+
+  payment-settlement-service:
+    build: ./services/payment-settlement-service
+    container_name: hotel-payment-settlement-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      auth-user-service:
+        condition: service_healthy
+      room-inventory-service:
+        condition: service_healthy
+      reservation-booking-service:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${PAYMENT_DB_NAME:-payment_db}
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+      AUTH_SERVICE_URL: http://auth-user-service:8001
+      ROOM_SERVICE_URL: http://room-inventory-service:8002
+      BOOKING_SERVICE_URL: http://reservation-booking-service:8003
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
+      VAT_RATE: ${VAT_RATE:-0.10}
+    ports:
+      - "${PAYMENT_SERVICE_PORT:-8004}:8004"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - hotel_booking_net
+
+  checkin-stay-service:
+    build: ./services/checkin-stay-service
+    container_name: hotel-checkin-stay-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      auth-user-service:
+        condition: service_healthy
+      room-inventory-service:
+        condition: service_healthy
+      reservation-booking-service:
+        condition: service_healthy
+      payment-settlement-service:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${STAY_DB_NAME:-stay_db}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+      AUTH_SERVICE_URL: http://auth-user-service:8001
+      ROOM_SERVICE_URL: http://room-inventory-service:8002
+      BOOKING_SERVICE_URL: http://reservation-booking-service:8003
+      PAYMENT_SERVICE_URL: http://payment-settlement-service:8004
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-dev-pii-key-32-bytes-minimum-len}
+      ENABLE_MQ_CONSUMER: "true"
+    ports:
+      - "${STAY_SERVICE_PORT:-8005}:8005"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - hotel_booking_net
+
+  gateway:
+    build: ./gateway
+    container_name: hotel-gateway
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      auth-user-service:
+        condition: service_healthy
+      room-inventory-service:
+        condition: service_healthy
+      reservation-booking-service:
+        condition: service_healthy
+      payment-settlement-service:
+        condition: service_healthy
+      checkin-stay-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      AUTH_SERVICE_URL: http://auth-user-service:8001
+      ROOM_SERVICE_URL: http://room-inventory-service:8002
+      RESERVATION_SERVICE_URL: http://reservation-booking-service:8003
+      PAYMENT_SERVICE_URL: http://payment-settlement-service:8004
+      STAY_SERVICE_URL: http://checkin-stay-service:8005
+      NOTIFICATION_SERVICE_URL: http://notification-service:8006
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - hotel_booking_net
+
+  frontend:
+    build: ./frontend
+    container_name: hotel-frontend
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    networks:
+      - hotel_booking_net
+
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    container_name: hotel-tests
+    volumes:
+      - .:/workspace
+    working_dir: /workspace
+    command: ["pytest", "tests", "-v"]
+
+  seed:
+    profiles: ["seed"]
+    build: ./services/reservation-booking-service
+    container_name: hotel-seed
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    environment:
+      GATEWAY_URL: http://gateway:8000
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      REDIS_URL: redis://redis:6379/0
+      AUTH_DB_NAME: ${AUTH_DB_NAME:-auth_db}
+      ROOM_INVENTORY_DB_NAME: ${ROOM_INVENTORY_DB_NAME:-room_inventory_db}
+      RESERVATION_DB_NAME: ${RESERVATION_DB_NAME:-reservation_db}
+      PAYMENT_DB_NAME: ${PAYMENT_DB_NAME:-payment_db}
+      STAY_DB_NAME: ${STAY_DB_NAME:-stay_db}
+      NOTIFICATION_DB_NAME: ${NOTIFICATION_DB_NAME:-notification_db}
+    volumes:
+      - ./scripts:/scripts:ro
+    entrypoint: ["python", "/scripts/seed_demo.py"]
+    networks:
+      - hotel_booking_net
+
 volumes:
   postgres_data:
   redis_data:
+  redisinsight_data:
   rabbitmq_data:
 
 networks:

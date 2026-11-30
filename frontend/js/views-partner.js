@@ -1,0 +1,829 @@
+(function () {
+  const {
+    state,
+    el,
+    setChildren,
+    badge,
+    formatVnd,
+    isoDateOffset,
+    showToast,
+    apiRequest,
+    openModal,
+    closeModal,
+  } = window.StayApp;
+
+  const ALLOWED_NEXT_STATUS = {
+    AVAILABLE: ["MAINTENANCE"],
+    OCCUPIED: ["CLEANING", "MAINTENANCE"],
+    CLEANING: ["AVAILABLE", "MAINTENANCE"],
+    MAINTENANCE: ["AVAILABLE", "CLEANING"],
+  };
+
+  let partnerTab = "rooms";
+  let selectedHotelId = "";
+  let selectedCalendarRtId = "";
+
+  function openCreateHotelModal(onDone) {
+    const nameIn = el("input", { type: "text", placeholder: "e.g. Saigon Riverside Hotel" });
+    const taxIn = el("input", { type: "text", placeholder: "e.g. 0309998881" });
+    const cityIn = el("input", { type: "text", value: "Ho Chi Minh" });
+    const addrIn = el("input", { type: "text", placeholder: "Street & District" });
+    const starIn = el("input", { type: "number", min: 1, max: 5, value: 4 });
+    const ciIn = el("input", { type: "time", value: "14:00" });
+    const coIn = el("input", { type: "time", value: "12:00" });
+    const saveBtn = el("button", { type: "button", className: "btn btn-primary", text: "Register Property" });
+
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      try {
+        const hotel = await apiRequest("POST", "/api/v1/hotels", {
+          body: {
+            name: nameIn.value.trim(),
+            tax_code: taxIn.value.trim(),
+            city: cityIn.value.trim(),
+            address: addrIn.value.trim() || null,
+            star_rating: Number(starIn.value || 4),
+            check_in_time: `${ciIn.value}:00`,
+            check_out_time: `${coIn.value}:00`,
+          },
+        });
+        selectedHotelId = hotel.hotel_id;
+        showToast("Property registered! Awaiting Admin approval.", "success");
+        closeModal();
+        onDone();
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+
+    openModal(
+      "Register New Property",
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Hotel Name" }), nameIn),
+          el("div", { className: "field" }, el("label", { text: "Business Tax Code" }), taxIn),
+          el("div", { className: "field" }, el("label", { text: "City" }), cityIn),
+          el("div", { className: "field" }, el("label", { text: "Address" }), addrIn),
+          el("div", { className: "field" }, el("label", { text: "Star Rating (1-5)" }), starIn),
+          el("div", { className: "field" }, el("label", { text: "Check-in Time" }), ciIn),
+          el("div", { className: "field" }, el("label", { text: "Check-out Time" }), coIn)
+        ),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          saveBtn
+        )
+      )
+    );
+  }
+
+  function openRoomTypeModal(hotelId, onDone) {
+    const nameIn = el("input", { type: "text", placeholder: "e.g. Deluxe King" });
+    const adultsIn = el("input", { type: "number", min: 1, value: 2 });
+    const childIn = el("input", { type: "number", min: 0, value: 1 });
+    const priceIn = el("input", { type: "number", min: 0, step: 50000, value: 1200000 });
+    const totalIn = el("input", { type: "number", min: 1, value: 5 });
+    const accessCheck = el("input", { type: "checkbox" });
+    const workCheck = el("input", { type: "checkbox", checked: true });
+    const saveBtn = el("button", { type: "button", className: "btn btn-primary", text: "Create Room Type" });
+
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      try {
+        await apiRequest("POST", `/api/v1/hotels/${hotelId}/room-types`, {
+          body: {
+            name: nameIn.value.trim(),
+            max_adults: Number(adultsIn.value),
+            max_children: Number(childIn.value),
+            base_price: Number(priceIn.value),
+            total_rooms: Number(totalIn.value),
+            is_accessible: accessCheck.checked,
+            has_workspace: workCheck.checked,
+          },
+        });
+        showToast("Room type created.", "success");
+        closeModal();
+        onDone();
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+
+    openModal(
+      "Add Room Type",
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Room Type Name" }), nameIn),
+          el("div", { className: "field" }, el("label", { text: "Base Price / Night (VND)" }), priceIn),
+          el("div", { className: "field" }, el("label", { text: "Max Adults" }), adultsIn),
+          el("div", { className: "field" }, el("label", { text: "Max Children" }), childIn),
+          el("div", { className: "field" }, el("label", { text: "Total Rooms" }), totalIn)
+        ),
+        el(
+          "div",
+          { className: "row-gap-sm", style: "margin-top:12px" },
+          el("label", { className: "check-label" }, accessCheck, "Accessible"),
+          el("label", { className: "check-label" }, workCheck, "Workspace")
+        ),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          saveBtn
+        )
+      )
+    );
+  }
+
+  function openPhysicalRoomModal(roomType, onDone) {
+    const numIn = el("input", { type: "text", placeholder: "e.g. 101" });
+    const floorIn = el("input", { type: "number", value: 1 });
+    const elevCheck = el("input", { type: "checkbox" });
+    const saveBtn = el("button", { type: "button", className: "btn btn-primary", text: "Add Unit" });
+
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      try {
+        await apiRequest("POST", `/api/v1/room-types/${roomType.room_type_id}/physical-rooms`, {
+          body: {
+            room_number: numIn.value.trim(),
+            floor: Number(floorIn.value),
+            is_near_elevator: elevCheck.checked,
+          },
+        });
+        showToast(`Room ${numIn.value.trim()} added.`, "success");
+        closeModal();
+        onDone();
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+
+    openModal(
+      `Add Physical Room — ${roomType.name}`,
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Room Number" }), numIn),
+          el("div", { className: "field" }, el("label", { text: "Floor" }), floorIn)
+        ),
+        el("label", { className: "check-label", style: "margin-top:12px" }, elevCheck, "Near Elevator"),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          saveBtn
+        )
+      )
+    );
+  }
+
+  function openPhysicalRoomStatusModal(room, onDone) {
+    const options = ALLOWED_NEXT_STATUS[room.status] || ["AVAILABLE"];
+    const select = el(
+      "select",
+      {},
+      options.map((s) => el("option", { value: s, text: s }))
+    );
+    const btn = el("button", { type: "button", className: "btn btn-primary", text: "Update Status" });
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await apiRequest("PATCH", `/api/v1/physical-rooms/${room.physical_room_id}/status`, {
+          body: { status: select.value },
+        });
+        showToast(`Room ${room.room_number} marked ${select.value}.`, "success");
+        closeModal();
+        onDone();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    openModal(
+      `Room ${room.room_number} Status`,
+      el(
+        "div",
+        {},
+        el("p", { className: "muted", text: `Current status: ${room.status}` }),
+        el("div", { className: "field" }, el("label", { text: "New Status" }), select),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          btn
+        )
+      )
+    );
+  }
+
+  function openRatePlanModal(roomTypes, defaultRtId, onDone) {
+    const rtSelect = el(
+      "select",
+      {},
+      roomTypes.map((rt) => el("option", { value: rt.room_type_id, text: rt.name }))
+    );
+    if (defaultRtId) rtSelect.value = defaultRtId;
+
+    const nameIn = el("input", { type: "text", placeholder: "e.g. Flexible Standard" });
+    const segSelect = el(
+      "select",
+      {},
+      el("option", { value: "", text: "All Guests" }),
+      el("option", { value: "STUDENT", text: "STUDENT" }),
+      el("option", { value: "BUSINESS", text: "BUSINESS" }),
+      el("option", { value: "SENIOR", text: "SENIOR" })
+    );
+    const modIn = el("input", { type: "number", step: 10000, value: 0 });
+    const cancelHoursIn = el("input", { type: "number", min: 0, value: 24 });
+    const adultFeeIn = el("input", { type: "number", min: 0, value: 0 });
+    const childFeeIn = el("input", { type: "number", min: 0, value: 0 });
+    const refundCheck = el("input", { type: "checkbox", checked: true });
+
+    const btn = el("button", { type: "button", className: "btn btn-primary", text: "Create Rate Plan" });
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await apiRequest("POST", `/api/v1/room-types/${rtSelect.value}/rate-plans`, {
+          body: {
+            name: nameIn.value.trim(),
+            target_segment: segSelect.value || null,
+            price_modifier: Number(modIn.value || 0),
+            is_refundable: refundCheck.checked,
+            free_cancel_hours: refundCheck.checked ? Number(cancelHoursIn.value || 24) : null,
+            extra_adult_fee: Number(adultFeeIn.value || 0),
+            extra_child_fee: Number(childFeeIn.value || 0),
+          },
+        });
+        showToast("Rate plan created.", "success");
+        closeModal();
+        onDone();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    openModal(
+      "Add Rate Plan",
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Room Type" }), rtSelect),
+          el("div", { className: "field" }, el("label", { text: "Rate Plan Name" }), nameIn),
+          el("div", { className: "field" }, el("label", { text: "Target Segment" }), segSelect),
+          el("div", { className: "field" }, el("label", { text: "Price Modifier (VND, +/-)" }), modIn),
+          el("div", { className: "field" }, el("label", { text: "Free Cancel Hours Prior" }), cancelHoursIn),
+          el("div", { className: "field" }, el("label", { text: "Extra Adult Fee / Night" }), adultFeeIn),
+          el("div", { className: "field" }, el("label", { text: "Extra Child Fee / Night" }), childFeeIn)
+        ),
+        el("label", { className: "check-label", style: "margin-top:12px" }, refundCheck, "Refundable Rate"),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          btn
+        )
+      )
+    );
+  }
+
+  function openCalendarModal(roomType, onDone) {
+    const startIn = el("input", { type: "date", value: isoDateOffset(1) });
+    const endIn = el("input", { type: "date", value: isoDateOffset(14) });
+    const allotIn = el("input", { type: "number", min: 0, value: roomType.total_rooms || 5 });
+    const overrideIn = el("input", { type: "number", min: 0, placeholder: "Leave blank for base price" });
+    const stopCheck = el("input", { type: "checkbox" });
+    const btn = el("button", { type: "button", className: "btn btn-primary", text: "Apply Calendar Update" });
+
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await apiRequest("PUT", `/api/v1/room-types/${roomType.room_type_id}/calendar`, {
+          body: {
+            start_date: startIn.value,
+            end_date: endIn.value,
+            allotment: Number(allotIn.value),
+            override_price: overrideIn.value.trim() ? Number(overrideIn.value) : null,
+            is_stop_sell: stopCheck.checked,
+          },
+        });
+        showToast("Calendar inventory updated.", "success");
+        closeModal();
+        onDone();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    openModal(
+      `Update Availability — ${roomType.name}`,
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Start Date" }), startIn),
+          el("div", { className: "field" }, el("label", { text: "End Date" }), endIn),
+          el("div", { className: "field" }, el("label", { text: "Room Allotment" }), allotIn),
+          el("div", { className: "field" }, el("label", { text: "Override Nightly Price (VND)" }), overrideIn)
+        ),
+        el("label", { className: "check-label", style: "margin-top:12px" }, stopCheck, "Stop Sell for this range"),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          btn
+        )
+      )
+    );
+  }
+
+  function openAddStaffModal(hotelId, onDone) {
+    const emailIn = el("input", { type: "email", placeholder: "frontdesk@hotel.vn" });
+    const nameIn = el("input", { type: "text", placeholder: "Staff full name" });
+    const phoneIn = el("input", { type: "text", placeholder: "Phone number" });
+    const btn = el("button", { type: "button", className: "btn btn-primary", text: "Create Staff Account" });
+
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await apiRequest("POST", "/api/v1/staff", {
+          body: {
+            email: emailIn.value.trim(),
+            full_name: nameIn.value.trim(),
+            phone: phoneIn.value.trim() || null,
+            hotel_id: hotelId,
+          },
+        });
+        showToast("Front-desk staff invited! Linked on first sign-in.", "success");
+        closeModal();
+        onDone();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    openModal(
+      "Invite Front-Desk Staff",
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Staff Email" }), emailIn),
+          el("div", { className: "field" }, el("label", { text: "Full Name" }), nameIn),
+          el("div", { className: "field" }, el("label", { text: "Phone" }), phoneIn)
+        ),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          btn
+        )
+      )
+    );
+  }
+
+  async function renderPartnerView(root) {
+    const container = el("div", { className: "container" });
+    root.replaceChildren(container);
+
+    if (!state.user || !["HOTEL_PARTNER", "ADMIN"].includes(state.user.role)) {
+      container.appendChild(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("h2", { text: "Hotel Partner Workspace" }),
+          el("p", { className: "muted", text: "Sign in with a Hotel Partner or Admin account to manage properties, inventory, and revenue." }),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Switch Account / Sign In",
+            onClick: () => window.StayAppShell.openAuthModal(() => renderPartnerView(root)),
+          })
+        )
+      );
+      return;
+    }
+
+    let hotels = [];
+    try {
+      hotels = await apiRequest("GET", "/api/v1/hotels/mine");
+    } catch (_) {
+      container.appendChild(el("div", { className: "empty-state", text: "Failed to load your properties." }));
+      return;
+    }
+
+    if (!hotels.length) {
+      container.appendChild(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("h2", { text: "Welcome to StayVN Partner Portal" }),
+          el("p", { className: "muted", text: "Register your first hotel property to start setting up rooms, rates, and availability." }),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "+ Register Property",
+            onClick: () => openCreateHotelModal(() => renderPartnerView(root)),
+          })
+        )
+      );
+      return;
+    }
+
+    if (!selectedHotelId || !hotels.some((h) => h.hotel_id === selectedHotelId)) {
+      selectedHotelId = hotels[0].hotel_id;
+    }
+    const hotel = hotels.find((h) => h.hotel_id === selectedHotelId);
+
+    const hotelSelect = el(
+      "select",
+      { style: "width:auto;min-width:240px" },
+      hotels.map((h) => el("option", { value: h.hotel_id, text: `${h.name} (${h.city}) - ${h.status}` }))
+    );
+    hotelSelect.value = hotel.hotel_id;
+    hotelSelect.addEventListener("change", () => {
+      selectedHotelId = hotelSelect.value;
+      selectedCalendarRtId = "";
+      renderPartnerView(root);
+    });
+
+    container.appendChild(
+      el(
+        "div",
+        { className: "page-header" },
+        el(
+          "div",
+          {},
+          el("div", { className: "row-gap-sm" }, el("h1", { className: "page-title", text: hotel.name }), badge(hotel.status)),
+          el("p", { className: "page-subtitle", text: `${hotel.city} | Tax Code: ${hotel.tax_code} | Platform Commission: ${(Number(hotel.commission_rate) * 100).toFixed(1)}%` })
+        ),
+        el(
+          "div",
+          { className: "row-gap-sm" },
+          hotelSelect,
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "+ Add Property",
+            onClick: () => openCreateHotelModal(() => renderPartnerView(root)),
+          })
+        )
+      )
+    );
+
+    if (hotel.status !== "ACTIVE") {
+      container.appendChild(
+        el(
+          "div",
+          { className: "summary-box", style: "margin-bottom:16px;border-color:#fcd34d;background:#fffbeb" },
+          el("strong", { text: `Property is currently ${hotel.status}. ` }),
+          el("span", { text: "You can configure rooms and calendar now; an Admin must set status to ACTIVE before guests can find it in Search." })
+        )
+      );
+    }
+
+    const kpiSlot = el("div", { className: "kpi-grid" });
+    container.appendChild(kpiSlot);
+    apiRequest("GET", `/api/v1/reports/hotels/${hotel.hotel_id}/revenue`, { silentError: true })
+      .then((rep) => {
+        kpiSlot.replaceChildren(
+          el("div", { className: "kpi-card" }, el("div", { className: "kpi-label", text: "Gross Revenue" }), el("div", { className: "kpi-value", text: formatVnd(rep.total_gross_amount) })),
+          el("div", { className: "kpi-card" }, el("div", { className: "kpi-label", text: "Platform Commission" }), el("div", { className: "kpi-value", text: formatVnd(rep.total_commission) })),
+          el("div", { className: "kpi-card" }, el("div", { className: "kpi-label", text: "Net Hotel Payout" }), el("div", { className: "kpi-value", text: formatVnd(rep.net_hotel_payout) })),
+          el(
+            "div",
+            { className: "kpi-card" },
+            el("div", { className: "kpi-label", text: "Unsettled / Disputed" }),
+            el("div", { className: "kpi-value", text: formatVnd(rep.unsettled_amount) }),
+            el("div", { className: "kpi-sub", text: `Settled: ${formatVnd(rep.settled_amount)} | Disputed: ${formatVnd(rep.disputed_amount)}` })
+          )
+        );
+      })
+      .catch(() => {});
+
+    const subtabBar = el("div", { className: "subtabs" });
+    const tabContent = el("div");
+    container.append(subtabBar, tabContent);
+
+    const tabs = [
+      ["rooms", "Rooms & Units"],
+      ["rates", "Rate Plans"],
+      ["calendar", "Calendar & Allotment"],
+      ["staff", "Front-Desk Staff"],
+    ];
+
+    async function renderSubTab() {
+      setChildren(
+        subtabBar,
+        tabs.map(([id, label]) =>
+          el("button", {
+            type: "button",
+            className: `subtab ${partnerTab === id ? "active" : ""}`,
+            text: label,
+            onClick: () => {
+              partnerTab = id;
+              renderSubTab();
+            },
+          })
+        )
+      );
+
+      tabContent.replaceChildren(el("div", { className: "empty-state", text: "Loading..." }));
+      const roomTypes = await apiRequest("GET", `/api/v1/hotels/${hotel.hotel_id}/room-types`);
+
+      if (partnerTab === "rooms") {
+        const header = el(
+          "div",
+          { className: "row-between", style: "margin-bottom:14px" },
+          el("h2", { className: "card-title", text: `Room Types (${roomTypes.length})` }),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            text: "+ Add Room Type",
+            onClick: () => openRoomTypeModal(hotel.hotel_id, renderSubTab),
+          })
+        );
+
+        if (!roomTypes.length) {
+          tabContent.replaceChildren(header, el("div", { className: "empty-state", text: "No room types defined yet." }));
+          return;
+        }
+
+        const physicalLists = await Promise.all(
+          roomTypes.map((rt) =>
+            apiRequest("GET", `/api/v1/room-types/${rt.room_type_id}/physical-rooms`, { silentError: true }).catch(() => [])
+          )
+        );
+
+        const cards = roomTypes.map((rt, idx) => {
+          const units = physicalLists[idx];
+          return el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el(
+                "div",
+                {},
+                el("strong", { style: "font-size:1.05rem", text: rt.name }),
+                el("div", { className: "muted", text: `Base: ${formatVnd(rt.base_price)} / night | Allotment cap: ${rt.total_rooms} | Capacity: ${rt.max_adults}A + ${rt.max_children}C` })
+              ),
+              el(
+                "div",
+                { className: "row-gap-sm" },
+                rt.is_accessible ? badge("Accessible", "info") : null,
+                rt.has_workspace ? badge("Workspace", "info") : null,
+                el("button", {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  text: "+ Add Room Unit",
+                  onClick: () => openPhysicalRoomModal(rt, renderSubTab),
+                })
+              )
+            ),
+            units.length
+              ? el(
+                  "div",
+                  { className: "room-tile-grid" },
+                  units.map((u) =>
+                    el(
+                      "button",
+                      {
+                        type: "button",
+                        className: `room-tile status-${u.status}`,
+                        onClick: () => openPhysicalRoomStatusModal(u, renderSubTab),
+                      },
+                      el("span", { className: "room-tile-num", text: `Room ${u.room_number}` }),
+                      el("span", { className: "room-tile-sub", text: `${u.status}${u.floor !== null ? ` · Fl ${u.floor}` : ""}` })
+                    )
+                  )
+                )
+              : el("div", { className: "muted", text: "No physical room numbers registered yet." })
+          );
+        });
+        setChildren(tabContent, header, cards);
+      } else if (partnerTab === "rates") {
+        const header = el(
+          "div",
+          { className: "row-between", style: "margin-bottom:14px" },
+          el("h2", { className: "card-title", text: "Rate Plans" }),
+          roomTypes.length
+            ? el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "+ Add Rate Plan",
+                onClick: () => openRatePlanModal(roomTypes, roomTypes[0].room_type_id, renderSubTab),
+              })
+            : null
+        );
+        if (!roomTypes.length) {
+          tabContent.replaceChildren(header, el("div", { className: "empty-state", text: "Create a Room Type first." }));
+          return;
+        }
+        const plansByRt = await Promise.all(
+          roomTypes.map((rt) =>
+            apiRequest("GET", `/api/v1/room-types/${rt.room_type_id}/rate-plans`, { silentError: true }).catch(() => [])
+          )
+        );
+        const cards = roomTypes.map((rt, idx) => {
+          const plans = plansByRt[idx];
+          return el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el("strong", { text: `${rt.name} (Base ${formatVnd(rt.base_price)})` }),
+              el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                text: "+ Add Rate Plan",
+                onClick: () => openRatePlanModal(roomTypes, rt.room_type_id, renderSubTab),
+              })
+            ),
+            plans.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el("thead", {}, el("tr", {}, el("th", { text: "Name" }), el("th", { text: "Segment" }), el("th", { text: "Modifier" }), el("th", { text: "Effective Nightly" }), el("th", { text: "Cancellation" }))),
+                    el(
+                      "tbody",
+                      {},
+                      plans.map((rp) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", { text: rp.name }),
+                          el("td", {}, rp.target_segment ? badge(rp.target_segment, "info") : badge("All Guests", "neutral")),
+                          el("td", { text: formatVnd(rp.price_modifier) }),
+                          el("td", { text: formatVnd(Math.max(0, rt.base_price + rp.price_modifier)) }),
+                          el("td", {}, rp.is_refundable ? badge(`Free cancel ${rp.free_cancel_hours ?? 0}h`, "success") : badge("Non-refundable", "neutral"))
+                        )
+                      )
+                    )
+                  )
+                )
+              : el("div", { className: "muted", text: "No rate plans yet." })
+          );
+        });
+        setChildren(tabContent, header, cards);
+      } else if (partnerTab === "calendar") {
+        if (!roomTypes.length) {
+          tabContent.replaceChildren(el("div", { className: "empty-state", text: "Create a Room Type before managing calendar allotment." }));
+          return;
+        }
+        if (!selectedCalendarRtId || !roomTypes.some((rt) => rt.room_type_id === selectedCalendarRtId)) {
+          selectedCalendarRtId = roomTypes[0].room_type_id;
+        }
+        const activeRt = roomTypes.find((rt) => rt.room_type_id === selectedCalendarRtId);
+        const rtSelect = el(
+          "select",
+          { style: "width:auto;min-width:220px" },
+          roomTypes.map((rt) => el("option", { value: rt.room_type_id, text: rt.name }))
+        );
+        rtSelect.value = activeRt.room_type_id;
+        rtSelect.addEventListener("change", () => {
+          selectedCalendarRtId = rtSelect.value;
+          renderSubTab();
+        });
+
+        const calRows = await apiRequest(
+          "GET",
+          `/api/v1/room-types/${activeRt.room_type_id}/calendar?start_date=${isoDateOffset(0)}&end_date=${isoDateOffset(14)}`
+        );
+
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el("div", { className: "row-gap-sm" }, el("strong", { text: "14-Day Allotment & Rates" }), rtSelect),
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "Update Date Range",
+                onClick: () => openCalendarModal(activeRt, renderSubTab),
+              })
+            ),
+            calRows.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el("thead", {}, el("tr", {}, el("th", { text: "Date" }), el("th", { text: "Allotment" }), el("th", { text: "Reserved" }), el("th", { text: "Remaining" }), el("th", { text: "Nightly Rate" }), el("th", { text: "Status" }))),
+                    el(
+                      "tbody",
+                      {},
+                      calRows.map((d) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", { text: d.date }),
+                          el("td", { text: d.allotment }),
+                          el("td", { text: d.reserved_count }),
+                          el("td", { text: Math.max(0, d.allotment - d.reserved_count) }),
+                          el("td", { text: formatVnd(d.override_price !== null ? d.override_price : activeRt.base_price) }),
+                          el("td", {}, d.is_stop_sell ? badge("STOP SELL", "danger") : badge("OPEN", "success"))
+                        )
+                      )
+                    )
+                  )
+                )
+              : el("div", { className: "empty-state", text: "No calendar days initialized in the next 14 days. Click Update Date Range." })
+          )
+        );
+      } else if (partnerTab === "staff") {
+        const staffList = await apiRequest("GET", `/api/v1/staff?hotel_id=${hotel.hotel_id}`, { silentError: true }).catch(() => []);
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el("h2", { className: "card-title", text: `Front-Desk Staff (${staffList.length})` }),
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "+ Invite Staff",
+                onClick: () => openAddStaffModal(hotel.hotel_id, renderSubTab),
+              })
+            ),
+            staffList.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el("thead", {}, el("tr", {}, el("th", { text: "Name" }), el("th", { text: "Email" }), el("th", { text: "Phone" }), el("th", { text: "Linked" }), el("th", { text: "Status" }), el("th", { text: "Action" }))),
+                    el(
+                      "tbody",
+                      {},
+                      staffList.map((s) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", { text: s.full_name }),
+                          el("td", { text: s.email }),
+                          el("td", { text: s.phone || "-" }),
+                          el("td", {}, s.firebase_uid ? badge("Linked", "success") : badge("Pending Login", "warning")),
+                          el("td", {}, s.is_active ? badge("Active", "success") : badge("Inactive", "danger")),
+                          el(
+                            "td",
+                            {},
+                            el("button", {
+                              type: "button",
+                              className: "btn btn-secondary btn-sm",
+                              text: s.is_active ? "Deactivate" : "Activate",
+                              onClick: async () => {
+                                await apiRequest("PATCH", `/api/v1/staff/${s.user_id}`, { body: { is_active: !s.is_active } });
+                                renderSubTab();
+                              },
+                            })
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              : el("div", { className: "empty-state", text: "No front-desk staff assigned yet." })
+          )
+        );
+      }
+    }
+
+    await renderSubTab();
+  }
+
+  window.StayPartnerViews = {
+    renderPartnerView,
+  };
+})();
