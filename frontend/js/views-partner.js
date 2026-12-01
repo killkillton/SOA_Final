@@ -436,7 +436,7 @@
         el(
           "div",
           { className: "empty-state" },
-          el("h2", { text: "Welcome to StayVN Partner Portal" }),
+          el("h2", { text: "Welcome to luma stay Partner Portal" }),
           el("p", { className: "muted", text: "Register your first hotel property to start setting up rooms, rates, and availability." }),
           el("button", {
             type: "button",

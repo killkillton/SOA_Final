@@ -173,6 +173,20 @@
   }
 
   function renderLoginView(root) {
+    const loginLanguageSwitch = el(
+      "div",
+      { className: "language-switch", role: "group", "aria-label": "Select language" },
+      ["vi", "en"].map((language) =>
+        el("button", {
+          type: "button",
+          className: `language-option ${window.StayI18n.getLanguage() === language ? "active" : ""}`,
+          dataset: { language },
+          "aria-label": language === "en" ? "Switch to English" : "Switch to Vietnamese",
+          "aria-pressed": String(window.StayI18n.getLanguage() === language),
+          text: language.toUpperCase(),
+        })
+      )
+    );
     const aside = el(
       "div",
       { className: "auth-aside" },
@@ -183,7 +197,7 @@
           "div",
           { className: "row-gap-sm" },
           el("span", { className: "brand-mark", style: "background:rgba(255,255,255,0.18)", text: "S" }),
-          el("strong", { style: "font-size:1.25rem", text: "StayVN" })
+          el("strong", { style: "font-size:1.25rem", text: "luma stay" })
         ),
         el("h1", { text: "Hospitality Booking & Mini-PMS Platform" }),
         el("p", { text: "Sign in to search direct VND hotel stays, manage your properties and allotment, run front-desk check-ins, or oversee platform settlements." })
@@ -203,7 +217,7 @@
     const card = el(
       "div",
       { className: "auth-card" },
-      el("h2", { text: "Welcome back" }),
+      el("div", { className: "row-between auth-card-heading" }, el("h2", { text: "Welcome back" }), loginLanguageSwitch),
       el("p", { className: "muted", style: "margin:0 0 18px", text: "Sign in with your account email or choose a workspace role below." }),
       buildAuthPanel(null, { showGuestBrowse: true })
     );
@@ -212,7 +226,7 @@
   }
 
   function openAuthModal(onSuccess) {
-    openModal("Sign in to StayVN", buildAuthPanel(onSuccess, { showGuestBrowse: false }), { wide: true });
+    openModal("Sign in to luma stay", buildAuthPanel(onSuccess, { showGuestBrowse: false }), { wide: true });
   }
 
   function openAccountMenuModal() {
@@ -305,17 +319,17 @@
   function visibleNavRoutes() {
     const role = state.user?.role;
     const routes = [
-      ["explore", "Explore Stays"],
-      ["trips", "My Trips"],
+      ["explore", "Khám phá"],
+      ["trips", "Chuyến đi"],
     ];
-    if (!role || role === "HOTEL_PARTNER" || role === "ADMIN") {
-      routes.push(["partner", "Partner Portal"]);
+    if (role === "HOTEL_PARTNER" || role === "ADMIN") {
+      routes.push(["partner", "Đối tác"]);
     }
-    if (!role || role === "HOTEL_STAFF" || role === "HOTEL_PARTNER" || role === "ADMIN") {
-      routes.push(["staff", "Front Desk"]);
+    if (role === "HOTEL_STAFF" || role === "HOTEL_PARTNER" || role === "ADMIN") {
+      routes.push(["staff", "Lễ tân"]);
     }
-    if (!role || role === "ADMIN") {
-      routes.push(["admin", "Admin"]);
+    if (role === "ADMIN") {
+      routes.push(["admin", "Quản trị"]);
     }
     return routes;
   }
@@ -354,7 +368,7 @@
           el("button", {
             type: "button",
             className: "btn btn-primary btn-sm",
-            text: "Sign In",
+            text: "Đăng nhập",
             onClick: () => navigate("login"),
           })
         );
@@ -421,6 +435,10 @@
   }
 
   async function bootstrap() {
+    document.body.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-language]");
+      if (button) window.StayI18n.setLanguage(button.dataset.language);
+    });
     document.getElementById("brand-home")?.addEventListener("click", (e) => {
       e.preventDefault();
       navigate(state.user ? "explore" : "login");

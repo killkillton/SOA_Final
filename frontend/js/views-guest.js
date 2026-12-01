@@ -30,23 +30,39 @@
 
   let tripsFilter = "ALL";
 
-  function openPaymentModal(booking, onDone) {
+  function hotelStarRating(rating) {
+    const stars = Number(rating);
+    if (!Number.isInteger(stars) || stars < 1 || stars > 5) return null;
+    return el("span", {
+      className: "hotel-star-rating",
+      role: "img",
+      "aria-label": `${stars} sao`,
+      title: `${stars} sao`,
+      text: "★".repeat(stars),
+    });
+  }
+
+  function openPaymentModal(booking, onDone, stayInfo) {
     const remaining = Math.max(0, Number(booking.total_amount) - Number(booking.paid_amount));
     if (remaining <= 0) {
-      showToast("Booking is already fully paid.", "info");
+      showToast("Đơn đặt phòng đã được thanh toán đầy đủ.", "info");
       return;
     }
-
     const stageSelect = el(
       "select",
       {},
       booking.paid_amount === 0
         ? [
-            el("option", { value: "FULL", text: `Full Payment (${formatVnd(remaining)})` }),
-            el("option", { value: "DEPOSIT", text: "Deposit Payment" }),
+            el("option", { value: "FULL", text: `Thanh toán toàn bộ (${formatVnd(remaining)})` }),
+            el("option", { value: "DEPOSIT", text: "Thanh toán một phần" }),
           ]
-        : el("option", { value: "BALANCE", text: `Remaining Balance (${formatVnd(remaining)})` })
+        : el("option", { value: "BALANCE", text: `Thanh toán số dư (${formatVnd(remaining)})` })
     );
+    const paymentStageLabel = () => {
+      if (stageSelect.value === "DEPOSIT") return "MỘT PHẦN";
+      if (stageSelect.value === "BALANCE") return "SỐ DƯ CÒN LẠI";
+      return "TOÀN PHẦN";
+    };
     const depositAmountInput = el("input", {
       type: "number",
       min: 1,
@@ -55,24 +71,59 @@
     });
     const depositField = el(
       "div",
-      { className: "field", style: "display:none" },
-      el("label", { text: "Deposit Amount (VND)" }),
+      { className: "field payment-deposit-field", hidden: true },
+      el("label", { text: "Số tiền muốn thanh toán (VND)" }),
       depositAmountInput
     );
     stageSelect.addEventListener("change", () => {
-      depositField.style.display = stageSelect.value === "DEPOSIT" ? "flex" : "none";
+      depositField.hidden = stageSelect.value !== "DEPOSIT";
     });
 
     const gatewaySelect = el(
       "select",
-      {},
-      el("option", { value: "VNPAY", text: "VNPay QR / E-Banking" }),
-      el("option", { value: "MOMO", text: "MoMo Wallet" }),
-      el("option", { value: "CASH", text: "Cash at Hotel Front Desk" })
+      { className: "payment-gateway-state", "aria-hidden": "true", tabindex: "-1" },
+      el("option", { value: "VNPAY", text: "VNPay" }),
+      el("option", { value: "MOMO", text: "MoMo" }),
+      el("option", { value: "CASH", text: "Tiền mặt tại khách sạn" })
     );
-
     const stepContainer = el("div");
-    const initBtn = el("button", { type: "button", className: "btn btn-primary", text: "Continue to Gateway" });
+    const initBtn = el("button", { type: "button", className: "btn btn-primary payment-submit", text: "Thanh toán qua VNPay" });
+    const gatewayMethods = [
+      { value: "VNPAY", name: "VNPay", mark: "VNPAY", description: "Thẻ ATM nội địa, tài khoản ngân hàng hoặc quét QR", className: "vnpay" },
+      { value: "MOMO", name: "MoMo", mark: "M", description: "Thanh toán bằng ví MoMo hoặc ứng dụng ngân hàng", className: "momo" },
+      { value: "CASH", name: "Tiền mặt", mark: "₫", description: "Thanh toán tại quầy lễ tân của khách sạn", className: "cash" },
+    ];
+    const paymentMethods = el("div", {
+      className: "payment-method-list",
+      role: "radiogroup",
+      "aria-label": "Phương thức thanh toán",
+    });
+    const methodCards = gatewayMethods.map((method, index) => {
+      const radio = el("input", {
+        type: "radio",
+        name: "checkout-payment-method",
+        value: method.value,
+        checked: index === 0,
+      });
+      const card = el(
+        "label",
+        { className: `payment-method-card ${method.className}${index === 0 ? " selected" : ""}` },
+        radio,
+        el("span", { className: `payment-method-mark ${method.className}`, text: method.mark }),
+        el("span", { className: "payment-method-copy" },
+          el("strong", { text: method.name }),
+          el("span", { className: "muted", text: method.description })
+        )
+      );
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        gatewaySelect.value = method.value;
+        methodCards.forEach((item) => item.classList.toggle("selected", item === card));
+        initBtn.textContent = method.value === "CASH" ? "Xác nhận thanh toán tại khách sạn" : `Thanh toán qua ${method.name}`;
+      });
+      return card;
+    });
+    paymentMethods.replaceChildren(...methodCards);
 
     initBtn.onclick = async () => {
       initBtn.disabled = true;
@@ -88,7 +139,7 @@
         const payment = await apiRequest("POST", "/api/v1/payments/init", { body: payload });
 
         if (payment.status === "PAID") {
-          showToast("Payment completed and booking updated!", "success");
+          showToast("Thanh toán hoàn tất, đơn đặt phòng đã được cập nhật.", "success");
           closeModal();
           if (typeof onDone === "function") onDone();
           return;
@@ -98,7 +149,7 @@
         const confirmBtn = el("button", {
           type: "button",
           className: "btn btn-success btn-lg",
-          text: `Authorize & Pay ${formatVnd(payment.amount)}`,
+          text: `Xác nhận và thanh toán ${formatVnd(payment.amount)}`,
         });
         confirmBtn.onclick = async () => {
           confirmBtn.disabled = true;
@@ -112,7 +163,7 @@
               },
               headers: { "X-Webhook-Signature": payment.dev_webhook_signature },
             });
-            showToast("Payment completed and booking updated!", "success");
+            showToast("Thanh toán hoàn tất, đơn đặt phòng đã được cập nhật.", "success");
             closeModal();
             if (typeof onDone === "function") onDone();
           } finally {
@@ -123,12 +174,12 @@
         stepContainer.replaceChildren(
           el(
             "div",
-            { className: "summary-box" },
-            el("div", { className: "row-between" }, el("strong", { text: "Payment Session Ready" }), badge(payment.gateway, "info")),
-            el("p", { className: "muted", text: `Amount due: ${formatVnd(payment.amount)}` }),
+            { className: "summary-box payment-session-ready" },
+            el("div", { className: "row-between" }, el("strong", { text: "Phiên thanh toán đã sẵn sàng" }), badge(payment.gateway, "info")),
+            el("p", { className: "muted", text: `Số tiền cần thanh toán: ${formatVnd(payment.amount)}` }),
             payment.payment_url
-              ? el("p", { className: "muted", text: `Gateway Ref: ${payment.payment_id}` })
-              : el("p", { className: "muted", text: "Confirm cash collection to finalize." })
+              ? el("p", { className: "muted", text: `Mã giao dịch: ${payment.payment_id}` })
+              : el("p", { className: "muted", text: "Xác nhận đã thu tiền mặt để hoàn tất." })
           ),
           el("div", { className: "modal-actions" }, confirmBtn)
         );
@@ -137,27 +188,94 @@
       }
     };
 
-    stepContainer.append(
+    const hotelName = stayInfo?.hotelName || `Đơn ${booking.booking_code}`;
+    const bookingDates = `${stayInfo?.checkIn || booking.check_in_date || ""} – ${stayInfo?.checkOut || booking.check_out_date || ""}`;
+    const paymentDetails = el(
+      "div",
+      { className: "payment-checkout" },
       el(
-        "div",
-        { className: "summary-box", style: "margin-bottom:14px" },
-        el("div", { className: "row-between" }, el("strong", { text: `Booking ${booking.booking_code}` }), badge(booking.status)),
-        el("div", { className: "muted", text: `Total: ${formatVnd(booking.total_amount)} | Paid: ${formatVnd(booking.paid_amount)} | Remaining: ${formatVnd(remaining)}` })
-      ),
-      el("div", { className: "form-grid" },
-        el("div", { className: "field" }, el("label", { text: "Payment Option" }), stageSelect),
-        el("div", { className: "field" }, el("label", { text: "Payment Method" }), gatewaySelect),
-        depositField
+        "section",
+        { className: "payment-main" },
+        el("div", { className: "checkout-progress" },
+          el("span", { className: "checkout-progress-done", text: "01 Chọn phòng" }),
+          el("span", { text: "→" }),
+          el("span", { className: "checkout-progress-done", text: "02 Thông tin" }),
+          el("span", { text: "→" }),
+          el("strong", { text: "03 Thanh toán" })
+        ),
+        el("h2", { className: "payment-page-title", text: "Thanh toán an toàn, kỳ nghỉ sẵn sàng." }),
+        el(
+          "section",
+          { className: "payment-method-panel" },
+          el("div", { className: "payment-section-heading" },
+            el("strong", { text: "Chọn phương thức thanh toán" }),
+            el("span", { className: "muted", text: "Tiền tệ: Việt Nam Đồng (VND)" })
+          ),
+          paymentMethods,
+          gatewaySelect,
+          el("div", { className: "payment-stage-row" },
+            el("div", { className: "field" }, el("label", { text: "Hình thức thanh toán" }), stageSelect),
+            depositField
+          ),
+          el("p", { className: "payment-note", text: "Mức giá đã bao gồm tiền phòng, phí dịch vụ và VAT." })
+        ),
+        el(
+          "section",
+          { className: "payment-next-panel" },
+          el("strong", { text: "Điều gì xảy ra tiếp theo?" }),
+          el("ol", {},
+            el("li", { text: "Tạo phiên thanh toán cho đơn đặt phòng." }),
+            el("li", { text: "Xác nhận giao dịch để hoàn tất đặt phòng." }),
+            el("li", { text: "Đơn đặt phòng đã thanh toán sẽ xuất hiện trong Chuyến đi." })
+          )
+        )
       ),
       el(
-        "div",
-        { className: "modal-actions" },
-        el("button", { type: "button", className: "btn btn-secondary", text: "Later", onClick: closeModal }),
-        initBtn
+        "aside",
+        { className: "payment-order-panel" },
+        el("div", { className: "payment-order-title" },
+          el("strong", { text: `Đơn #${booking.booking_code}` }),
+          badge(booking.status, "info")
+        ),
+        el("strong", { className: "payment-hotel-name", text: hotelName }),
+        bookingDates ? el("div", { className: "muted", text: `${bookingDates}${stayInfo?.roomsCount ? ` · ${stayInfo.roomsCount} phòng` : ""}` }) : null,
+        stayInfo?.roomName ? el("div", { className: "muted payment-room-name", text: stayInfo.roomName }) : null,
+        el("div", { className: "payment-price-list" },
+          el("div", { className: "payment-price-row" }, el("span", { text: "Tiền phòng" }), el("span", { text: formatVnd(booking.room_subtotal) })),
+          el("div", { className: "payment-price-row" }, el("span", { text: "Phí dịch vụ" }), el("span", { text: formatVnd(booking.service_charge) })),
+          el("div", { className: "payment-price-row" }, el("span", { text: "VAT" }), el("span", { text: formatVnd(booking.vat_amount) }))
+        ),
+        el("div", { className: "payment-total-label", text: `THANH TOÁN ${paymentStageLabel()}` }),
+        el("strong", { className: "payment-total", text: formatVnd(remaining) }),
+        booking.paid_amount > 0 ? el("div", { className: "muted", text: `Đã thanh toán: ${formatVnd(booking.paid_amount)}` }) : null,
+        initBtn,
+        el("button", { type: "button", className: "link-btn payment-later", text: "Để sau", onClick: closeModal })
       )
     );
 
-    openModal("Complete Payment", stepContainer);
+    stageSelect.addEventListener("change", () => {
+      const totalLabel = paymentDetails.querySelector(".payment-total-label");
+      const totalValue = paymentDetails.querySelector(".payment-total");
+      if (totalLabel) totalLabel.textContent = `THANH TOÁN ${paymentStageLabel()}`;
+      if (totalValue) {
+        const amount = stageSelect.value === "DEPOSIT" ? Number(depositAmountInput.value) || 0 : remaining;
+        totalValue.textContent = formatVnd(amount);
+      }
+    });
+    depositAmountInput.addEventListener("input", () => {
+      if (stageSelect.value === "DEPOSIT") {
+        const totalValue = paymentDetails.querySelector(".payment-total");
+        if (totalValue) totalValue.textContent = formatVnd(Number(depositAmountInput.value) || 0);
+      }
+    });
+    stepContainer.append(paymentDetails);
+    openModal("Thanh toán", stepContainer, { wide: true });
+    const modalPanel = document.querySelector("#modal-root .modal-panel");
+    if (modalPanel) {
+      modalPanel.classList.add("payment-modal-panel");
+      const closeButton = modalPanel.querySelector(".modal-head .btn");
+      if (closeButton) closeButton.textContent = "Đóng";
+    }
   }
 
   function openBookingModal(hotel, roomType, ratePlan) {
@@ -169,13 +287,13 @@
     const nameInput = el("input", { type: "text", value: state.user.full_name || "" });
     const phoneInput = el("input", { type: "text", value: state.user.phone || "0901234567" });
     const emailInput = el("input", { type: "email", value: state.user.email || "" });
-    const reqInput = el("textarea", { rows: 2, placeholder: "High floor, quiet room, late arrival..." });
+    const reqInput = el("textarea", { rows: 2, placeholder: "Phòng tầng cao, yên tĩnh, nhận phòng muộn..." });
     const vatCheckbox = el("input", { type: "checkbox" });
-    const submitBtn = el("button", { type: "button", className: "btn btn-primary", text: "Reserve & Pay" });
+    const submitBtn = el("button", { type: "button", className: "btn btn-primary", text: "Tiếp tục đặt phòng" });
 
     submitBtn.onclick = async () => {
       if (!nameInput.value.trim() || !phoneInput.value.trim()) {
-        showToast("Please enter guest name and phone number.", "error");
+        showToast("Vui lòng nhập họ tên và số điện thoại.", "error");
         return;
       }
       submitBtn.disabled = true;
@@ -205,9 +323,19 @@
           headers: { "Idempotency-Key": idemKey },
         });
         showToast(`Booking ${booking.booking_code} held for 15 minutes!`, "success");
-        openPaymentModal(booking, () => {
-          window.StayAppShell.navigate("trips");
-        });
+        openPaymentModal(
+          booking,
+          () => {
+            window.StayAppShell.navigate("trips");
+          },
+          {
+            hotelName: hotel.name,
+            checkIn: searchState.checkIn,
+            checkOut: searchState.checkOut,
+            roomName: roomType.name,
+            roomsCount: Number(searchState.roomsCount),
+          }
+        );
       } finally {
         submitBtn.disabled = false;
       }
@@ -215,43 +343,60 @@
 
     const content = el(
       "div",
-      {},
+      { className: "booking-layout" },
       el(
-        "div",
-        { className: "summary-box", style: "margin-bottom:16px" },
-        el("strong", { text: `${hotel.name} — ${roomType.name}` }),
-        el("div", { className: "muted", text: `${ratePlan.name} | ${searchState.checkIn} to ${searchState.checkOut} (${ratePlan.price.nights} nights, ${searchState.roomsCount} room)` }),
-        el("div", { className: "row-between", style: "margin-top:8px" },
-          el("span", { className: "muted", text: `Room ${formatVnd(ratePlan.price.room_subtotal)} + Service ${formatVnd(ratePlan.price.service_charge)} + VAT ${formatVnd(ratePlan.price.vat_amount)}` }),
-          el("strong", { className: "price-strong", text: formatVnd(ratePlan.price.total_amount) })
+        "section",
+        { className: "booking-form" },
+        el("div", { className: "booking-step-title" }, el("span", { text: "01" }), el("strong", { text: "Thông tin người đặt" })),
+        el("p", { className: "muted", text: "Thông tin xác nhận đặt phòng sẽ được gửi đến bạn." }),
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Họ và tên" }), nameInput),
+          el("div", { className: "field" }, el("label", { text: "Số điện thoại" }), phoneInput),
+          el("div", { className: "field" }, el("label", { text: "Email xác nhận" }), emailInput)
+        ),
+        el("div", { className: "booking-step-title booking-step-secondary" }, el("span", { text: "02" }), el("strong", { text: "Yêu cầu đặc biệt" })),
+        el("div", { className: "field" }, el("label", { text: "Ghi chú cho khách sạn (không bắt buộc)" }), reqInput),
+        el("label", { className: "check-label booking-vat" }, vatCheckbox, "Tôi cần hóa đơn VAT cho công ty"),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Quay lại", onClick: closeModal }),
+          submitBtn
         )
       ),
       el(
-        "div",
-        { className: "form-grid" },
-        el("div", { className: "field" }, el("label", { text: "Primary Guest Name" }), nameInput),
-        el("div", { className: "field" }, el("label", { text: "Phone Number" }), phoneInput),
-        el("div", { className: "field" }, el("label", { text: "Confirmation Email" }), emailInput)
-      ),
-      el("div", { className: "field", style: "margin-top:12px" }, el("label", { text: "Special Requests" }), reqInput),
-      el("label", { className: "check-label", style: "margin-top:12px" }, vatCheckbox, "Request a company VAT e-invoice after check-out"),
-      el(
-        "div",
-        { className: "modal-actions" },
-        el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
-        submitBtn
+        "aside",
+        { className: "booking-summary" },
+        el("img", { className: "booking-summary-cover", src: hotelCoverSvg(hotel.name, hotel.city), alt: hotel.name }),
+        el("div", { className: "booking-summary-body" },
+          el("strong", { className: "booking-hotel-name", text: hotel.name }),
+          el("div", { className: "muted" },
+            hotel.city,
+            hotel.star_rating ? el("span", { text: " · " }) : null,
+            hotelStarRating(hotel.star_rating)
+          ),
+          el("div", { className: "booking-summary-dates", text: `${searchState.checkIn} → ${searchState.checkOut} · ${ratePlan.price.nights} đêm` }),
+          el("div", { className: "muted", text: `${searchState.roomsCount} phòng · ${searchState.numAdults} người lớn${searchState.numChildren ? ` · ${searchState.numChildren} trẻ em` : ""}` }),
+          el("div", { className: "booking-room-name", text: `${roomType.name} · ${ratePlan.name}` }),
+          el("div", { className: "booking-price-row" }, el("span", { text: "Tiền phòng" }), el("span", { text: formatVnd(ratePlan.price.room_subtotal) })),
+          el("div", { className: "booking-price-row" }, el("span", { text: "Phí dịch vụ" }), el("span", { text: formatVnd(ratePlan.price.service_charge) })),
+          el("div", { className: "booking-price-row" }, el("span", { text: "VAT" }), el("span", { text: formatVnd(ratePlan.price.vat_amount) })),
+          el("div", { className: "booking-total-row" }, el("strong", { text: "Tổng cộng" }), el("strong", { className: "price-strong", text: formatVnd(ratePlan.price.total_amount) }))
+        )
       )
     );
-    openModal("Confirm Reservation", content, { wide: true });
+    openModal("Sắp hoàn tất đặt phòng", content, { wide: true });
   }
 
   function renderHotelResultCard(hotel) {
     const roomNodes = hotel.room_types.map((rt) => {
       const rateNodes = rt.rate_plans.map((rp) => {
         const policyBadge = rp.is_refundable
-          ? badge(rp.free_cancel_hours ? `Free cancel ${rp.free_cancel_hours}h` : "Refundable", "success")
-          : badge("Non-refundable", "neutral");
-        const segBadge = rp.target_segment ? badge(`${rp.target_segment} Rate`, "info") : null;
+          ? badge(rp.free_cancel_hours ? `Hủy miễn phí trước ${rp.free_cancel_hours} giờ` : "Có thể hoàn tiền", "success")
+          : badge("Không hoàn tiền", "neutral");
+        const segBadge = rp.target_segment ? badge(`Ưu đãi ${rp.target_segment}`, "info") : null;
 
         return el(
           "div",
@@ -262,7 +407,7 @@
             el("div", { className: "row-gap-sm" }, el("strong", { text: rp.name }), policyBadge, segBadge),
             el("div", {
               className: "price-break",
-              text: `${rp.price.nights} nights: Room ${formatVnd(rp.price.room_subtotal)} + Service ${formatVnd(rp.price.service_charge)} + VAT ${formatVnd(rp.price.vat_amount)}`,
+              text: `${rp.price.nights} đêm: Tiền phòng ${formatVnd(rp.price.room_subtotal)} + phí dịch vụ ${formatVnd(rp.price.service_charge)} + VAT ${formatVnd(rp.price.vat_amount)}`,
             })
           ),
           el(
@@ -272,7 +417,7 @@
             el("button", {
               type: "button",
               className: "btn btn-primary btn-sm",
-              text: "Book Room",
+              text: "Chọn phòng",
               onClick: () => openBookingModal(hotel, rt, rp),
             })
           )
@@ -289,14 +434,14 @@
             "div",
             {},
             el("strong", { text: rt.name }),
-            el("div", { className: "muted", text: `Up to ${rt.max_adults} adults, ${rt.max_children} children` })
+            el("div", { className: "muted", text: `Tối đa ${rt.max_adults} người lớn, ${rt.max_children} trẻ em` })
           ),
           el(
             "div",
             { className: "row-gap-sm" },
-            badge(`${rt.available_rooms} left`, rt.available_rooms <= 2 ? "warning" : "success"),
-            rt.is_accessible ? badge("Accessible", "info") : null,
-            rt.has_workspace ? badge("Workspace", "info") : null
+            badge(`Còn ${rt.available_rooms} phòng`, rt.available_rooms <= 2 ? "warning" : "success"),
+            rt.is_accessible ? badge("Tiếp cận thuận tiện", "info") : null,
+            rt.has_workspace ? badge("Bàn làm việc", "info") : null
           )
         ),
         rateNodes
@@ -311,7 +456,7 @@
         { className: "hotel-result-head" },
         el("img", {
           className: "hotel-result-cover",
-          src: hotelCoverSvg(hotel.name, hotel.city, hotel.star_rating),
+          src: hotelCoverSvg(hotel.name, hotel.city),
           alt: hotel.name,
         }),
         el(
@@ -324,11 +469,11 @@
               "div",
               { className: "row-between" },
               el("h3", { className: "card-title", style: "font-size:1.2rem", text: hotel.name }),
-              hotel.star_rating ? badge(`${hotel.star_rating} Stars`, "warning") : null
+              hotelStarRating(hotel.star_rating)
             ),
             el("div", { className: "muted", text: `${hotel.address ? `${hotel.address}, ` : ""}${hotel.city}` })
           ),
-          el("div", { className: "muted", text: `Check-in ${String(hotel.check_in_time).slice(0, 5)} | Check-out ${String(hotel.check_out_time).slice(0, 5)}` })
+          el("div", { className: "muted", text: `Nhận phòng ${String(hotel.check_in_time).slice(0, 5)} · Trả phòng ${String(hotel.check_out_time).slice(0, 5)}` })
         )
       ),
       el("div", { className: "room-list" }, roomNodes)
@@ -336,7 +481,7 @@
   }
 
   async function renderExploreView(root) {
-    const cityInput = el("input", { type: "text", value: searchState.city, placeholder: "City, e.g. Ho Chi Minh" });
+    const cityInput = el("input", { type: "text", value: searchState.city, placeholder: "Ví dụ: Đà Nẵng" });
     const ciInput = el("input", { type: "date", value: searchState.checkIn });
     const coInput = el("input", { type: "date", value: searchState.checkOut });
     const roomsInput = el("input", { type: "number", min: 1, value: searchState.roomsCount });
@@ -358,11 +503,11 @@
       searchState.hasWorkspace = workCheck.checked;
 
       if (!searchState.city) {
-        showToast("Please enter a destination city.", "error");
+        showToast("Vui lòng nhập điểm đến.", "error");
         return;
       }
 
-      resultsContainer.replaceChildren(el("div", { className: "empty-state", text: "Searching live hotel inventory..." }));
+      resultsContainer.replaceChildren(el("div", { className: "empty-state", text: "Đang tìm phòng phù hợp..." }));
       const params = new URLSearchParams({
         city: searchState.city,
         check_in_date: searchState.checkIn,
@@ -380,14 +525,16 @@
         renderResults();
       } catch (_) {
         resultsContainer.replaceChildren(
-          el("div", { className: "empty-state", text: "Could not load availability. Check connection settings or dates." })
+          el("div", { className: "empty-state", text: "Chưa thể tải tình trạng phòng. Vui lòng kiểm tra kết nối hoặc ngày lưu trú." })
         );
       }
     }
 
     async function renderFeatured() {
       resultsContainer.replaceChildren(
-        el("div", { className: "row-between", style: "margin-bottom:14px" }, el("h2", { className: "card-title", text: "Featured Active Properties" }))
+        el("div", { className: "row-between explore-section-heading", style: "margin-bottom:14px" },
+          el("div", {}, el("span", { className: "section-eyebrow", text: "GỢI Ý CHO BẠN" }), el("h2", { className: "card-title", text: "Khám phá những điểm đến nổi bật" }))
+        )
       );
       try {
         const hotels = await apiRequest("GET", "/api/v1/hotels", { silentError: true });
@@ -396,8 +543,8 @@
             el(
               "div",
               { className: "empty-state" },
-              el("strong", { text: "No active hotels listed yet." }),
-              el("p", { className: "muted", text: "Partners can register properties in Partner Portal, and Admin can approve them." })
+              el("strong", { text: "Chưa có khách sạn nào được giới thiệu." }),
+              el("p", { className: "muted", text: "Các khách sạn đã được duyệt sẽ xuất hiện tại đây." })
             )
           );
           return;
@@ -408,17 +555,17 @@
             el(
               "div",
               { className: "property-card" },
-              el("img", { className: "property-cover", src: hotelCoverSvg(h.name, h.city, h.star_rating), alt: h.name }),
+              el("img", { className: "property-cover", src: hotelCoverSvg(h.name, h.city), alt: h.name }),
               el(
                 "div",
                 { className: "property-body" },
-                el("div", { className: "row-between" }, el("strong", { text: h.name }), h.star_rating ? badge(`${h.star_rating} Stars`, "warning") : null),
+                el("div", { className: "row-between" }, el("strong", { text: h.name }), hotelStarRating(h.star_rating)),
                 el("div", { className: "muted", text: `${h.city}${h.address ? ` - ${h.address}` : ""}` }),
                 el("div", { style: "margin-top:auto;padding-top:8px" },
                   el("button", {
                     type: "button",
                     className: "btn btn-secondary btn-sm",
-                    text: `Search in ${h.city}`,
+                    text: `Khám phá ${h.city}`,
                     onClick: () => {
                       cityInput.value = h.city;
                       runSearch();
@@ -431,7 +578,7 @@
         });
         resultsContainer.appendChild(grid);
       } catch (_) {
-        resultsContainer.appendChild(el("div", { className: "empty-state", text: "Enter a city above to search rooms." }));
+        resultsContainer.appendChild(el("div", { className: "empty-state", text: "Nhập điểm đến để tìm phòng phù hợp." }));
       }
     }
 
@@ -445,12 +592,12 @@
           el(
             "div",
             { className: "empty-state" },
-            el("strong", { text: `No rooms available in "${searchState.city}" for ${searchState.checkIn} - ${searchState.checkOut}.` }),
-            el("p", { className: "muted", text: "Try another city chip, different dates, or verify hotel calendar allotment." }),
+            el("strong", { text: `Chưa tìm thấy phòng tại "${searchState.city}" trong ngày ${searchState.checkIn} – ${searchState.checkOut}.` }),
+            el("p", { className: "muted", text: "Thử đổi điểm đến hoặc thời gian lưu trú nhé." }),
             el("button", {
               type: "button",
               className: "btn btn-secondary btn-sm",
-              text: "Show All Active Hotels",
+              text: "Xem tất cả khách sạn",
               onClick: () => {
                 searchState.results = null;
                 renderFeatured();
@@ -465,11 +612,11 @@
         el(
           "div",
           { className: "row-between", style: "margin-bottom:14px" },
-          el("h2", { className: "card-title", text: `${searchState.results.length} hotel(s) found in ${searchState.city}` }),
+          el("h2", { className: "card-title", text: `${searchState.results.length} khách sạn phù hợp tại ${searchState.city}` }),
           el("button", {
             type: "button",
             className: "btn btn-ghost btn-sm",
-            text: "Clear Search",
+            text: "Xóa tìm kiếm",
             onClick: () => {
               searchState.results = null;
               renderFeatured();
@@ -498,9 +645,9 @@
       el(
         "div",
         { className: "hero-inner" },
-        el("span", { className: "hero-eyebrow", text: "Direct Hotel Rates in VND" }),
-        el("h1", { text: "Find your next stay across Vietnam" }),
-        el("p", { text: "Compare transparent room rates with service charge & VAT included, reserve instantly with a 15-minute inventory hold, and check in seamlessly." })
+        el("span", { className: "hero-eyebrow", text: "ĐI MỘT CHUYẾN, THỬ THÊM MỘT CHÚT" }),
+        el("h1", { text: "Một chốn dừng chân,\nngàn điều đáng nhớ." }),
+        el("p", { text: "Tìm nơi phù hợp với bạn, từ kỳ nghỉ ngắn ngày đến chuyến công tác tiếp theo." })
       )
     );
 
@@ -519,29 +666,30 @@
         el(
           "div",
           { className: "search-grid" },
-          el("div", { className: "field" }, el("label", { text: "Destination" }), cityInput),
-          el("div", { className: "field" }, el("label", { text: "Check-in" }), ciInput),
-          el("div", { className: "field" }, el("label", { text: "Check-out" }), coInput),
-          el("div", { className: "field" }, el("label", { text: "Rooms" }), roomsInput),
-          el("div", { className: "field" }, el("label", { text: "Adults" }), adultsInput),
-          el("div", { className: "field" }, el("label", { text: "Children" }), childInput),
-          el("button", { type: "submit", className: "btn btn-primary btn-lg", text: "Search" })
+          el("div", { className: "field" }, el("label", { text: "ĐIỂM ĐẾN" }), cityInput),
+          el("div", { className: "field" }, el("label", { text: "NHẬN PHÒNG" }), ciInput),
+          el("div", { className: "field" }, el("label", { text: "TRẢ PHÒNG" }), coInput),
+          el("div", { className: "field" }, el("label", { text: "SỐ PHÒNG" }), roomsInput),
+          el("div", { className: "field" }, el("label", { text: "NGƯỜI LỚN" }), adultsInput),
+          el("div", { className: "field" }, el("label", { text: "TRẺ EM" }), childInput),
+          el("button", { type: "submit", className: "btn btn-primary btn-lg", text: "Tìm phòng →" })
         ),
         el(
           "div",
           { className: "search-extras" },
-          el("div", { className: "chip-row" }, el("span", { className: "muted", text: "Popular:" }), cityChips),
+          el("div", { className: "chip-row" }, el("span", { className: "muted", text: "Điểm đến:" }), cityChips),
           el(
             "div",
             { className: "row-gap-sm" },
-            el("label", { className: "check-label" }, accessCheck, "Wheelchair Accessible"),
-            el("label", { className: "check-label" }, workCheck, "Dedicated Workspace")
+            el("label", { className: "check-label" }, accessCheck, "Có hỗ trợ tiếp cận"),
+            el("label", { className: "check-label" }, workCheck, "Có bàn làm việc")
           )
         )
       )
     );
 
-    root.replaceChildren(hero, dock, resultsContainer);
+    resultsContainer.classList.add("container", "explore-results");
+    root.replaceChildren(el("div", { className: "explore-page" }, hero, dock, resultsContainer));
     renderResults();
   }
 
