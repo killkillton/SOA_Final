@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, String, func
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +20,12 @@ class CustomerSegment(str, enum.Enum):
     STUDENT = "STUDENT"
     BUSINESS = "BUSINESS"
     SENIOR = "SENIOR"
+
+
+class StudentVerificationStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
 
 
 class User(Base):
@@ -40,6 +46,40 @@ class User(Base):
     student_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     hotel_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        onupdate=func.now(),
+    )
+
+
+class StudentVerificationRequest(Base):
+    __tablename__ = "student_verification_requests"
+
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    edu_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    student_id_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    school_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    otp_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[StudentVerificationStatus] = mapped_column(
+        Enum(StudentVerificationStatus, name="student_verification_status"),
+        nullable=False,
+        default=StudentVerificationStatus.PENDING,
+    )
+    reviewed_by_admin_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

@@ -452,6 +452,12 @@ def seed_demo() -> None:
                 "primary_guest_email": "customer@hotel.vn",
                 "special_requests": "Quiet room away from elevator",
                 "require_vat_invoice": True,
+                "vat_info": {
+                    "buyer_name": "Cong ty TNHH Cong Nghe StayVN",
+                    "buyer_tax_code": "0312345678",
+                    "buyer_address": "123 Le Loi, District 1, Ho Chi Minh City",
+                    "receiver_email": "finance@stayvn.vn",
+                },
                 "idempotency_key": "demo-seed-booking-1",
                 "items": [
                     {
@@ -464,6 +470,13 @@ def seed_demo() -> None:
                 ],
             },
         )
+        pay_otp = api_call(
+            client,
+            "POST",
+            "/api/v1/payments/otp",
+            token=CUSTOMER_TOKEN,
+            json_body={"booking_id": booking["booking_id"]},
+        )
         pay = api_call(
             client,
             "POST",
@@ -473,6 +486,7 @@ def seed_demo() -> None:
                 "booking_id": booking["booking_id"],
                 "payment_stage": "FULL",
                 "gateway": "VNPAY",
+                "otp_code": pay_otp["dev_otp_code"],
             },
         )
         mock_txn_id = f"{pay['gateway']}-{uuid.UUID(pay['payment_id']).hex[:10]}"

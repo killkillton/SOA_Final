@@ -33,9 +33,11 @@ HOP_BY_HOP_HEADERS = {
 
 ROUTE_PREFIXES: list[tuple[str, str]] = [
     ("/api/v1/admin/users", "auth_service_url"),
+    ("/api/v1/admin/student-verifications", "auth_service_url"),
     ("/api/v1/admin/hotels", "room_service_url"),
     ("/api/v1/admin/payments", "payment_service_url"),
     ("/api/v1/admin/payouts", "payment_service_url"),
+    ("/api/v1/admin/refunds", "payment_service_url"),
     ("/api/v1/auth", "auth_service_url"),
     ("/api/v1/users", "auth_service_url"),
     ("/api/v1/staff", "auth_service_url"),
@@ -46,6 +48,7 @@ ROUTE_PREFIXES: list[tuple[str, str]] = [
     ("/api/v1/search", "room_service_url"),
     ("/api/v1/bookings", "reservation_service_url"),
     ("/api/v1/payments", "payment_service_url"),
+    ("/api/v1/refunds", "payment_service_url"),
     ("/api/v1/vat-invoices", "payment_service_url"),
     ("/api/v1/reports", "payment_service_url"),
     ("/api/v1/stays", "stay_service_url"),

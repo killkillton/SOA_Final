@@ -202,7 +202,11 @@
     const startIn = el("input", { type: "date", value: isoDateOffset(-30) });
     const endIn = el("input", { type: "date", value: isoDateOffset(1) });
     const otpIn = el("input", { type: "text", maxLength: 6, placeholder: "6-digit OTP" });
-    const hintBox = el("div", { className: "summary-box", style: "margin-bottom:12px", text: "Request a payout OTP before releasing hotel settlement funds." });
+    const transferRefIn = el("input", { type: "text", placeholder: "e.g. FT261201998877" });
+    const bankNameIn = el("input", { type: "text", placeholder: "e.g. Vietcombank" });
+    const bankAccIn = el("input", { type: "text", placeholder: "Account number" });
+    const noteIn = el("input", { type: "text", placeholder: "Transfer note (optional)" });
+    const hintBox = el("div", { className: "summary-box", style: "margin-bottom:12px", text: "Request a payout OTP and enter bank transfer reference proof before settling funds." });
     const otpBtn = el("button", { type: "button", className: "btn btn-secondary", text: "Send Payout OTP" });
     const settleBtn = el("button", { type: "button", className: "btn btn-primary", text: "Settle Payout", disabled: true });
 
@@ -212,13 +216,17 @@
         const res = await apiRequest("POST", "/api/v1/admin/payouts/otp", { body: { hotel_id: hotelSel.value } });
         otpIn.value = res.dev_otp_code;
         settleBtn.disabled = false;
-        hintBox.textContent = `OTP ready (Dev preview: ${res.dev_otp_code}). Excludes disputed payments.`;
+        hintBox.textContent = `OTP ready (Dev preview: ${res.dev_otp_code}). Excludes disputed & non-completed/cancelled-free payments.`;
       } finally {
         otpBtn.disabled = false;
       }
     };
 
     settleBtn.onclick = async () => {
+      if (!transferRefIn.value.trim()) {
+        showToast("Transfer Reference is required as bank transfer proof.", "error");
+        return;
+      }
       settleBtn.disabled = true;
       try {
         const batch = await apiRequest("POST", "/api/v1/admin/payouts/settle", {
@@ -227,6 +235,10 @@
             period_start: startIn.value,
             period_end: endIn.value,
             otp_code: otpIn.value.trim(),
+            transfer_reference: transferRefIn.value.trim(),
+            bank_name: bankNameIn.value.trim() || null,
+            bank_account_number: bankAccIn.value.trim() || null,
+            transfer_note: noteIn.value.trim() || null,
           },
         });
         showToast(`Payout settled: ${formatVnd(batch.net_payout_amount)} net!`, "success");
@@ -249,7 +261,11 @@
           el("div", { className: "field" }, el("label", { text: "Hotel" }), hotelSel),
           el("div", { className: "field" }, el("label", { text: "Period Start" }), startIn),
           el("div", { className: "field" }, el("label", { text: "Period End" }), endIn),
-          el("div", { className: "field" }, el("label", { text: "6-Digit OTP" }), otpIn)
+          el("div", { className: "field" }, el("label", { text: "6-Digit OTP" }), otpIn),
+          el("div", { className: "field" }, el("label", { text: "Transfer Reference" }), transferRefIn),
+          el("div", { className: "field" }, el("label", { text: "Bank Name" }), bankNameIn),
+          el("div", { className: "field" }, el("label", { text: "Bank Account" }), bankAccIn),
+          el("div", { className: "field" }, el("label", { text: "Transfer Note" }), noteIn)
         ),
         el(
           "div",
@@ -385,7 +401,10 @@
             : el("div", { className: "empty-state", text: "No properties registered on the platform yet." })
         );
       } else if (adminTab === "users") {
-        const users = await apiRequest("GET", "/api/v1/admin/users");
+        const [users, studentReqs] = await Promise.all([
+          apiRequest("GET", "/api/v1/admin/users"),
+          apiRequest("GET", "/api/v1/admin/student-verifications", { silentError: true }).catch(() => []),
+        ]);
         tabContent.replaceChildren(
           el(
             "div",
@@ -435,12 +454,77 @@
                 )
               )
             )
+          ),
+          el(
+            "div",
+            { className: "card" },
+            el("h2", { className: "card-title", style: "margin-bottom:10px", text: `Student Verification Requests (${studentReqs.length})` }),
+            studentReqs.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el("thead", {}, el("tr", {}, el("th", { text: "Edu Email" }), el("th", { text: "Student ID" }), el("th", { text: "School" }), el("th", { text: "Status" }), el("th", { text: "Actions" }))),
+                    el(
+                      "tbody",
+                      {},
+                      studentReqs.map((r) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", { text: r.edu_email }),
+                          el("td", { text: r.student_id_number || "-" }),
+                          el("td", { text: r.school_name || "-" }),
+                          el("td", {}, badge(r.status)),
+                          el(
+                            "td",
+                            {},
+                            r.status === "PENDING"
+                              ? el(
+                                  "div",
+                                  { className: "row-gap-sm" },
+                                  el("button", {
+                                    type: "button",
+                                    className: "btn btn-success btn-sm",
+                                    text: "Approve",
+                                    onClick: async () => {
+                                      await apiRequest("PATCH", `/api/v1/admin/student-verifications/${r.request_id}`, {
+                                        body: { status: "APPROVED" },
+                                      });
+                                      showToast("Student verification approved.", "success");
+                                      renderSubTab();
+                                    },
+                                  }),
+                                  el("button", {
+                                    type: "button",
+                                    className: "btn btn-danger btn-sm",
+                                    text: "Reject",
+                                    onClick: async () => {
+                                      await apiRequest("PATCH", `/api/v1/admin/student-verifications/${r.request_id}`, {
+                                        body: { status: "REJECTED", reject_reason: "Invalid student proof" },
+                                      });
+                                      showToast("Student verification rejected.", "info");
+                                      renderSubTab();
+                                    },
+                                  })
+                                )
+                              : el("span", { className: "muted", text: "-" })
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              : el("p", { className: "muted", text: "No student verification requests yet." })
           )
         );
       } else {
-        const [payouts, bookings] = await Promise.all([
+        const [payouts, bookings, refunds] = await Promise.all([
           apiRequest("GET", "/api/v1/admin/payouts", { silentError: true }).catch(() => []),
           apiRequest("GET", "/api/v1/bookings/me", { silentError: true }).catch(() => []),
+          apiRequest("GET", "/api/v1/admin/refunds", { silentError: true }).catch(() => []),
         ]);
 
         const bkSelect = el(
@@ -528,7 +612,7 @@
                   el(
                     "table",
                     {},
-                    el("thead", {}, el("tr", {}, el("th", { text: "Hotel" }), el("th", { text: "Period" }), el("th", { text: "Gross" }), el("th", { text: "Commission" }), el("th", { text: "Net Payout" }), el("th", { text: "Settled At" }))),
+                    el("thead", {}, el("tr", {}, el("th", { text: "Hotel" }), el("th", { text: "Period" }), el("th", { text: "Gross" }), el("th", { text: "Commission" }), el("th", { text: "Net Payout" }), el("th", { text: "Status" }), el("th", { text: "Transfer Ref" }), el("th", { text: "Settled At" }))),
                     el(
                       "tbody",
                       {},
@@ -542,6 +626,8 @@
                           el("td", { text: formatVnd(pb.total_gross_amount) }),
                           el("td", { text: formatVnd(pb.total_commission) }),
                           el("td", { text: formatVnd(pb.net_payout_amount) }),
+                          el("td", {}, badge(pb.status)),
+                          el("td", { text: pb.transfer_reference || "-" }),
                           el("td", { text: formatDateTime(pb.settled_at) })
                         );
                       })
@@ -549,6 +635,71 @@
                   )
                 )
               : el("div", { className: "empty-state", text: "No partner payouts settled yet." })
+          ),
+          el(
+            "div",
+            { className: "card" },
+            el("h2", { className: "card-title", style: "margin-bottom:10px", text: `Refund Queue & Retries (${refunds.length})` }),
+            refunds.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el("thead", {}, el("tr", {}, el("th", { text: "Booking" }), el("th", { text: "Amount" }), el("th", { text: "Retries" }), el("th", { text: "Status" }), el("th", { text: "Gateway Ref / Error" }), el("th", { text: "Actions" }))),
+                    el(
+                      "tbody",
+                      {},
+                      refunds.map((rf) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", { text: rf.booking_id.slice(0, 8) }),
+                          el("td", { text: formatVnd(rf.refund_amount) }),
+                          el("td", { text: String(rf.retry_count || 0) }),
+                          el("td", {}, badge(rf.status)),
+                          el("td", { text: rf.gateway_refund_id || rf.last_error || "-" }),
+                          el(
+                            "td",
+                            {},
+                            rf.status !== "COMPLETED"
+                              ? el(
+                                  "div",
+                                  { className: "row-gap-sm" },
+                                  el("button", {
+                                    type: "button",
+                                    className: "btn btn-secondary btn-sm",
+                                    text: "Retry",
+                                    onClick: async () => {
+                                      await apiRequest("POST", `/api/v1/admin/refunds/${rf.refund_id}/retry`);
+                                      showToast("Refund retry triggered.", "info");
+                                      renderSubTab();
+                                    },
+                                  }),
+                                  el("button", {
+                                    type: "button",
+                                    className: "btn btn-success btn-sm",
+                                    text: "Manual Complete",
+                                    onClick: async () => {
+                                      const refCode = window.prompt("Enter manual bank/gateway refund reference:", `MANUAL-${rf.refund_id.slice(0, 8)}`);
+                                      if (!refCode) return;
+                                      await apiRequest("POST", `/api/v1/admin/refunds/${rf.refund_id}/manual-complete`, {
+                                        body: { gateway_refund_id: refCode.trim(), note: "Admin manual refund" },
+                                      });
+                                      showToast("Refund marked COMPLETED.", "success");
+                                      renderSubTab();
+                                    },
+                                  })
+                                )
+                              : el("span", { className: "muted", text: "Done" })
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              : el("p", { className: "muted", text: "No refund transactions yet." })
           ),
           el(
             "div",

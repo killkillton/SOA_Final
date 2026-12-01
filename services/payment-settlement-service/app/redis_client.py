@@ -56,7 +56,9 @@ def verify_otp(purpose: str, user_id: uuid.UUID, ref_id: uuid.UUID, submitted_co
 
     data["attempts"] = attempts
     try:
-        redis_client.setex(key, settings.otp_ttl_seconds, json.dumps(data))
+        remaining_ttl = redis_client.ttl(key) if hasattr(redis_client, "ttl") else settings.otp_ttl_seconds
+        ttl = remaining_ttl if isinstance(remaining_ttl, int) and remaining_ttl > 0 else settings.otp_ttl_seconds
+        redis_client.setex(key, ttl, json.dumps(data))
     except RedisError:
         pass
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid OTP code")

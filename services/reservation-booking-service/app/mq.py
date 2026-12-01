@@ -97,6 +97,24 @@ def publish_email_event(
         logger.warning("Could not publish email event for %s", recipient_email, exc_info=True)
 
 
+def publish_booking_event(routing_key: str, payload_dict: dict) -> None:
+    try:
+        connection = pika.BlockingConnection(pika.URLParameters(settings.rabbitmq_url))
+        try:
+            channel = connection.channel()
+            channel.exchange_declare(exchange="booking.events", exchange_type="topic", durable=True)
+            channel.basic_publish(
+                exchange="booking.events",
+                routing_key=routing_key,
+                body=json.dumps(payload_dict).encode("utf-8"),
+                properties=pika.BasicProperties(delivery_mode=2),
+            )
+        finally:
+            connection.close()
+    except Exception:
+        logger.warning("Could not publish booking event %s", routing_key, exc_info=True)
+
+
 def _handle_booking_expired(ch, method, _properties, body: bytes) -> None:
     from app.services import expire_booking_if_pending
 

@@ -113,3 +113,75 @@ def test_admin_user_management_and_internal_lookup(load_service):
         )
         assert internal.status_code == 200
         assert internal.json()["email"] == "partner@hotel.vn"
+
+
+def test_student_verification_requires_otp_or_admin_and_staff_ownership_enforced(load_service, monkeypatch):
+    with load_service("services/auth-user-service") as svc:
+        stu_headers = {"Authorization": "Bearer dev:stu-1:sv@hcmus.edu.vn:Student"}
+        sync_resp = svc.client.post("/api/v1/auth/sync", headers=stu_headers, json={})
+        assert sync_resp.status_code == 200
+        # .edu email alone must NOT auto-verify student status.
+        assert sync_resp.json()["student_verified"] is False
+
+        monkeypatch.setattr(svc.services, "send_notification_internal", lambda *args, **kwargs: None)
+        req_resp = svc.client.post(
+            "/api/v1/users/me/student-verification/request",
+            headers=stu_headers,
+            json={"edu_email": "sv@hcmus.edu.vn", "school_name": "HCMUS"},
+        )
+        assert req_resp.status_code == 201
+        req_data = req_resp.json()
+        assert req_data["status"] == "PENDING"
+        assert req_data["dev_otp_code"]
+
+        confirm_resp = svc.client.post(
+            "/api/v1/users/me/student-verification/confirm-otp",
+            headers=stu_headers,
+            json={"request_id": req_data["request_id"], "otp_code": req_data["dev_otp_code"]},
+        )
+        assert confirm_resp.status_code == 200
+        assert confirm_resp.json()["status"] == "APPROVED"
+
+        me = svc.client.get("/api/v1/users/me", headers=stu_headers).json()
+        assert me["student_verified"] is True
+        assert me["customer_segment"] == "STUDENT"
+
+        # Multi-tenant staff ownership: partner with hotel_id=None cannot create/list staff for unowned hotel.
+        owned_hotel = uuid.uuid4()
+        other_hotel = uuid.uuid4()
+        partner_headers = {"Authorization": "Bearer dev:partner-nohotel:p@hotel.vn:Partner"}
+        p_sync = svc.client.post("/api/v1/auth/sync", headers=partner_headers, json={}).json()
+        partner_id = uuid.UUID(p_sync["user_id"])
+        with svc.session_factory() as db:
+            p_user = db.get(svc.models.User, partner_id)
+            p_user.role = svc.models.UserRole.HOTEL_PARTNER
+            p_user.hotel_id = None
+            db.commit()
+
+        monkeypatch.setattr(
+            svc.services,
+            "get_hotel_internal",
+            lambda hid: {"hotel_id": str(hid), "partner_user_id": str(partner_id if hid == owned_hotel else uuid.uuid4())},
+        )
+        monkeypatch.setattr(
+            svc.services,
+            "list_partner_hotels_internal",
+            lambda _pid: [{"hotel_id": str(owned_hotel)}],
+        )
+
+        forbidden_staff = svc.client.post(
+            "/api/v1/staff",
+            headers=partner_headers,
+            json={"email": "s_other@hotel.vn", "full_name": "Staff Other", "hotel_id": str(other_hotel)},
+        )
+        assert forbidden_staff.status_code == 403
+
+        ok_staff = svc.client.post(
+            "/api/v1/staff",
+            headers=partner_headers,
+            json={"email": "s_owned@hotel.vn", "full_name": "Staff Owned", "hotel_id": str(owned_hotel)},
+        )
+        assert ok_staff.status_code == 201
+        listed = svc.client.get("/api/v1/staff", headers=partner_headers)
+        assert listed.status_code == 200
+        assert [u["email"] for u in listed.json()] == ["s_owned@hotel.vn"]

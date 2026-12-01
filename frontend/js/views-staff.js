@@ -169,7 +169,21 @@
         )
       );
 
-      if (stay.status === "WAITING") {
+      const isCheckInBlocked =
+        stay.status !== "CHECKED_IN" &&
+        stay.status !== "CHECKED_OUT" &&
+        (!stay.is_qr_valid || stay.can_check_in === false || stay.status === "CANCELLED" || stay.status === "NO_SHOW");
+
+      if (isCheckInBlocked) {
+        sections.push(
+          el(
+            "div",
+            { className: "card", style: "border-color:#ef4444;background:#fef2f2;color:#991b1b" },
+            el("strong", { text: stay.check_in_block_reason || "Đơn đã bị hủy — Mã QR không còn hiệu lực" }),
+            el("p", { className: "muted", style: "margin-top:4px;color:#b91c1c", text: "Thao tác Check-in đã bị khóa hoàn toàn trên hệ thống." })
+          )
+        );
+      } else if (stay.status === "WAITING") {
         if (unpaidBooking > 0 && booking) {
           const collectBtn = el("button", {
             type: "button",
@@ -333,25 +347,28 @@
         const itemTypeSel = el(
           "select",
           {},
-          el("option", { value: "MINIBAR", text: "Minibar" }),
-          el("option", { value: "SERVICE", text: "Room Service" }),
-          el("option", { value: "DAMAGE_FEE", text: "Damage Fee" }),
-          el("option", { value: "LATE_CHECKOUT_FEE", text: "Late Checkout Fee" }),
-          el("option", { value: "PAYMENT", text: "Record Cash Payment" })
+          el("option", { value: "EXTRA_CHARGE", text: "Extra Charge (Minibar / Service / Damage)" }),
+          el("option", { value: "EARLY_CHECKIN", text: "Early Check-in Fee" }),
+          el("option", { value: "LATE_CHECKOUT", text: "Late Checkout Fee" }),
+          el("option", { value: "PAYMENT", text: "Record Cash Payment" }),
+          el("option", { value: "ADJUSTMENT", text: "Adjustment (Negative Audit Entry)" })
         );
-        const descIn = el("input", { type: "text", placeholder: "Description" });
+        const descIn = el("input", { type: "text", placeholder: "Description / Audit reason" });
         const amtIn = el("input", { type: "number", min: 1, value: 150000 });
         const payNowCheck = el("input", { type: "checkbox", checked: true });
         const addFolioBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Add Item" });
 
         addFolioBtn.onclick = async () => {
+          const rawAmt = Number(amtIn.value);
+          if (!rawAmt) return;
+          const finalAmt = itemTypeSel.value === "ADJUSTMENT" ? -Math.abs(rawAmt) : Math.abs(rawAmt);
           addFolioBtn.disabled = true;
           try {
             await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/folio-items`, {
               body: {
                 item_type: itemTypeSel.value,
                 description: descIn.value.trim() || itemTypeSel.value,
-                amount: Number(amtIn.value),
+                amount: finalAmt,
                 record_payment: itemTypeSel.value === "PAYMENT" ? payNowCheck.checked : false,
                 gateway: "CASH",
               },
@@ -394,6 +411,18 @@
         const settleWrap = el("div", { className: "card" });
         const settleTitle = el("h4", { className: "card-title", style: "margin-bottom:10px", text: "Deposit Settlement & Check-Out" });
         settleWrap.appendChild(settleTitle);
+
+        const coPreview = await apiRequest("GET", `/api/v1/stays/${stay.stay_id}/checkout-preview`, { silentError: true }).catch(() => null);
+        if (coPreview && coPreview.calculated_late_checkout_fee > 0) {
+          settleWrap.appendChild(
+            el(
+              "div",
+              { className: "summary-box", style: "margin-bottom:12px;border-color:#f59e0b;background:#fffbeb" },
+              el("strong", { text: `Phí trả phòng trễ dự kiến: ${formatVnd(coPreview.calculated_late_checkout_fee)}` }),
+              el("div", { className: "muted", text: coPreview.late_checkout_reason || "Áp dụng theo khung giờ check-out muộn." })
+            )
+          );
+        }
 
         if (stay.deposit_status === "HELD") {
           const actionSel = el(

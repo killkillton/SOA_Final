@@ -10,10 +10,39 @@ def _internal_headers() -> dict[str, str]:
     return {"X-Internal-API-Key": settings.internal_api_key}
 
 
-def update_physical_room_status(physical_room_id: uuid.UUID, new_status: str) -> None:
-    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/physical-rooms/{physical_room_id}/status"
+def get_hotel_internal(hotel_id: uuid.UUID) -> dict | None:
+    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/hotels/{hotel_id}"
     try:
-        resp = httpx.patch(url, json={"status": new_status}, headers=_internal_headers(), timeout=10.0)
+        resp = httpx.get(url, headers=_internal_headers(), timeout=5.0)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code != status.HTTP_200_OK:
+        return None
+    return resp.json()
+
+
+def list_partner_hotels_internal(partner_user_id: uuid.UUID) -> list[dict]:
+    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/hotels/by-partner/{partner_user_id}"
+    try:
+        resp = httpx.get(url, headers=_internal_headers(), timeout=5.0)
+    except httpx.HTTPError:
+        return []
+    if resp.status_code != status.HTTP_200_OK:
+        return []
+    return resp.json()
+
+
+def update_physical_room_status(
+    physical_room_id: uuid.UUID,
+    new_status: str,
+    expected_hotel_id: uuid.UUID | None = None,
+) -> None:
+    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/physical-rooms/{physical_room_id}/status"
+    body: dict[str, str] = {"status": new_status}
+    if expected_hotel_id is not None:
+        body["expected_hotel_id"] = str(expected_hotel_id)
+    try:
+        resp = httpx.patch(url, json=body, headers=_internal_headers(), timeout=10.0)
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -38,6 +67,16 @@ def get_booking(booking_id: uuid.UUID) -> dict:
     if resp.status_code != status.HTTP_200_OK:
         raise HTTPException(status_code=resp.status_code, detail="Booking not found")
     return resp.json()
+
+
+def mark_booking_checked_in(booking_id: uuid.UUID) -> None:
+    url = f"{settings.booking_service_url.rstrip('/')}/api/v1/internal/bookings/{booking_id}/check-in"
+    try:
+        resp = httpx.post(url, headers=_internal_headers(), timeout=10.0)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Booking service unavailable") from exc
+    if resp.status_code != status.HTTP_200_OK:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to mark booking checked in")
 
 
 def complete_booking(booking_id: uuid.UUID) -> None:

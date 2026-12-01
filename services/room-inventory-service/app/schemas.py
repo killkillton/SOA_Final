@@ -16,6 +16,7 @@ class HotelCreateRequest(BaseModel):
     star_rating: int | None = Field(default=None, ge=1, le=5)
     check_in_time: time = time(14, 0)
     check_out_time: time = time(12, 0)
+    vat_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("0.20"))
     partner_user_id: uuid.UUID | None = None
 
 
@@ -27,6 +28,7 @@ class HotelUpdateRequest(BaseModel):
     star_rating: int | None = Field(default=None, ge=1, le=5)
     check_in_time: time | None = None
     check_out_time: time | None = None
+    vat_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("0.20"))
 
 
 class HotelStatusUpdateRequest(BaseModel):
@@ -50,6 +52,7 @@ class HotelResponse(BaseModel):
     check_in_time: time
     check_out_time: time
     commission_rate: Decimal
+    vat_rate: Decimal | None
     status: HotelStatus
     created_at: datetime
     updated_at: datetime | None
@@ -102,6 +105,7 @@ class PhysicalRoomCreateRequest(BaseModel):
 
 class PhysicalRoomStatusUpdateRequest(BaseModel):
     status: PhysicalRoomStatus
+    expected_hotel_id: uuid.UUID | None = None
 
 
 class PhysicalRoomResponse(BaseModel):
@@ -123,6 +127,7 @@ class RatePlanCreateRequest(BaseModel):
     price_modifier: int = 0
     is_refundable: bool = True
     free_cancel_hours: int | None = Field(default=None, ge=0)
+    cancellation_penalty_rate: Decimal = Field(default=Decimal("0.5000"), ge=Decimal("0.0000"), le=Decimal("1.0000"))
     extra_adult_fee: int = Field(default=0, ge=0)
     extra_child_fee: int = Field(default=0, ge=0)
     late_checkout_policy_json: dict[str, Any] | None = None
@@ -134,6 +139,7 @@ class RatePlanUpdateRequest(BaseModel):
     price_modifier: int | None = None
     is_refundable: bool | None = None
     free_cancel_hours: int | None = Field(default=None, ge=0)
+    cancellation_penalty_rate: Decimal | None = Field(default=None, ge=Decimal("0.0000"), le=Decimal("1.0000"))
     extra_adult_fee: int | None = Field(default=None, ge=0)
     extra_child_fee: int | None = Field(default=None, ge=0)
     late_checkout_policy_json: dict[str, Any] | None = None
@@ -149,6 +155,7 @@ class RatePlanResponse(BaseModel):
     price_modifier: int
     is_refundable: bool
     free_cancel_hours: int | None
+    cancellation_penalty_rate: Decimal
     extra_adult_fee: int
     extra_child_fee: int
     late_checkout_policy_json: dict[str, Any] | None
@@ -249,6 +256,10 @@ class HoldCreateRequest(BaseModel):
     check_in_date: date
     check_out_date: date
     rooms_count: int = Field(ge=1)
+
+
+class HoldReleaseRequest(BaseModel):
+    from_date: date | None = None
 
 
 class HoldResponse(BaseModel):

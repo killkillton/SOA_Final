@@ -112,6 +112,14 @@ def confirm_hold(hold_id: str) -> None:
         pass
 
 
+def release_hold(hold_id: str) -> None:
+    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/holds/{hold_id}/release"
+    try:
+        httpx.post(url, headers=_internal_headers(), timeout=10.0)
+    except httpx.HTTPError:
+        pass
+
+
 def get_user_internal(user_id: uuid.UUID) -> dict | None:
     url = f"{settings.auth_service_url.rstrip('/')}/api/v1/internal/users/{user_id}"
     try:

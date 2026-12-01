@@ -10,7 +10,7 @@ from app.database import Base
 
 
 class BookingSource(str, enum.Enum):
-    ONLINE = "ONLINE"
+    OTA = "OTA"
     WALK_IN = "WALK_IN"
 
 
@@ -18,6 +18,7 @@ class BookingStatus(str, enum.Enum):
     PENDING_PAYMENT = "PENDING_PAYMENT"
     CONFIRMED = "CONFIRMED"
     PARTIALLY_PAID = "PARTIALLY_PAID"
+    CHECKED_IN = "CHECKED_IN"
     EXPIRED = "EXPIRED"
     CANCELLED = "CANCELLED"
     COMPLETED = "COMPLETED"
@@ -47,7 +48,7 @@ class Booking(TimestampMixin, Base):
     source: Mapped[BookingSource] = mapped_column(
         Enum(BookingSource, name="booking_source"),
         nullable=False,
-        default=BookingSource.ONLINE,
+        default=BookingSource.OTA,
     )
     customer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     hotel_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
@@ -69,6 +70,10 @@ class Booking(TimestampMixin, Base):
         default=BookingStatus.PENDING_PAYMENT,
     )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancellation_penalty_amount: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    refunded_amount: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    late_arrival_notified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class BookingItem(TimestampMixin, Base):

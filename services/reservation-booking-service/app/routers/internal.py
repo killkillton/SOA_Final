@@ -9,8 +9,10 @@ from app.security import verify_internal_api_key
 from app.services import (
     apply_payment_succeeded,
     get_booking_internal,
+    mark_booking_checked_in,
     mark_booking_completed,
     mark_booking_overpaid_conflict,
+    process_overdue_no_shows,
 )
 
 router = APIRouter(
@@ -40,6 +42,11 @@ def internal_mark_paid(
     )
 
 
+@router.post("/{booking_id}/check-in", response_model=BookingResponse)
+def internal_check_in_booking(booking_id: uuid.UUID, db: Session = Depends(get_db)) -> BookingResponse:
+    return mark_booking_checked_in(db, booking_id)
+
+
 @router.post("/{booking_id}/complete", response_model=BookingResponse)
 def internal_complete_booking(booking_id: uuid.UUID, db: Session = Depends(get_db)) -> BookingResponse:
     return mark_booking_completed(db, booking_id)
@@ -48,3 +55,9 @@ def internal_complete_booking(booking_id: uuid.UUID, db: Session = Depends(get_d
 @router.post("/{booking_id}/mark-overpaid-conflict", response_model=BookingResponse)
 def internal_mark_overpaid(booking_id: uuid.UUID, db: Session = Depends(get_db)) -> BookingResponse:
     return mark_booking_overpaid_conflict(db, booking_id)
+
+
+@router.post("/run-no-show-cutoff")
+def internal_run_no_show_cutoff(db: Session = Depends(get_db)) -> dict:
+    marked_ids = process_overdue_no_shows(db)
+    return {"processed": len(marked_ids), "booking_ids": [str(bid) for bid in marked_ids]}

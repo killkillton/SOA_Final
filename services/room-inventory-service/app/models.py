@@ -76,6 +76,7 @@ class Hotel(TimestampMixin, Base):
     check_in_time: Mapped[time] = mapped_column(Time, nullable=False, default=time(14, 0))
     check_out_time: Mapped[time] = mapped_column(Time, nullable=False, default=time(12, 0))
     commission_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False, default=Decimal("0.1500"))
+    vat_rate: Mapped[Decimal | None] = mapped_column(Numeric(4, 2), nullable=True)
     status: Mapped[HotelStatus] = mapped_column(
         Enum(HotelStatus, name="hotel_status"),
         nullable=False,
@@ -142,6 +143,11 @@ class RatePlan(TimestampMixin, Base):
     price_modifier: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     is_refundable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     free_cancel_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cancellation_penalty_rate: Mapped[Decimal] = mapped_column(
+        Numeric(5, 4),
+        nullable=False,
+        default=Decimal("0.5000"),
+    )
     extra_adult_fee: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     extra_child_fee: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     late_checkout_policy_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

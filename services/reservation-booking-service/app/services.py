@@ -1,7 +1,7 @@
 import secrets
 import string
 import uuid
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException, status
@@ -13,12 +13,18 @@ from app.clients import (
     create_hold,
     expire_hold,
     fetch_quote,
+    get_hotel_internal,
+    get_stays_by_booking,
+    invalidate_stays_for_booking,
+    list_partner_hotels_internal,
+    register_vat_invoice_internal,
     release_hold,
-    trigger_refund,
+    trigger_cancel_settlement,
+    trigger_modify_settlement,
 )
 from app.config import settings
 from app.models import Booking, BookingItem, BookingLog, BookingSource, BookingStatus
-from app.mq import publish_booking_delay_15m, publish_email_event
+from app.mq import publish_booking_delay_15m, publish_booking_event, publish_email_event
 from app.redis_client import (
     generate_and_store_otp,
     get_idempotency_booking_id,
@@ -26,6 +32,7 @@ from app.redis_client import (
     verify_otp,
 )
 from app.schemas import (
+    BookingCancelPreviewResponse,
     BookingCancelRequest,
     BookingCreateRequest,
     BookingItemInput,
@@ -34,7 +41,9 @@ from app.schemas import (
     BookingOtpRequest,
     BookingOtpResponse,
     BookingResponse,
+    CancelItemBreakdown,
     InternalMarkPaidRequest,
+    LateArrivalRequest,
     WalkInBookingCreateRequest,
 )
 from app.security import AuthUser
@@ -50,14 +59,18 @@ ALLOWED_BOOKING_TRANSITIONS: dict[BookingStatus, set[BookingStatus]] = {
     },
     BookingStatus.PARTIALLY_PAID: {
         BookingStatus.CONFIRMED,
+        BookingStatus.CHECKED_IN,
+        BookingStatus.CANCELLED,
+        BookingStatus.NO_SHOW,
+    },
+    BookingStatus.CONFIRMED: {
+        BookingStatus.CHECKED_IN,
         BookingStatus.CANCELLED,
         BookingStatus.COMPLETED,
         BookingStatus.NO_SHOW,
     },
-    BookingStatus.CONFIRMED: {
-        BookingStatus.CANCELLED,
+    BookingStatus.CHECKED_IN: {
         BookingStatus.COMPLETED,
-        BookingStatus.NO_SHOW,
     },
     BookingStatus.EXPIRED: {BookingStatus.OVERPAID_CONFLICT},
     BookingStatus.CANCELLED: set(),
@@ -77,7 +90,14 @@ def _generate_booking_code() -> str:
     return f"BK-{suffix}"
 
 
-def _build_booking_response(db: Session, booking: Booking) -> BookingResponse:
+def _build_booking_response(
+    db: Session,
+    booking: Booking,
+    *,
+    refund_status: str | None = None,
+    price_diff: int | None = None,
+    additional_amount_due: int | None = None,
+) -> BookingResponse:
     items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
     logs = list(
         db.scalars(
@@ -89,6 +109,9 @@ def _build_booking_response(db: Session, booking: Booking) -> BookingResponse:
     resp = BookingResponse.model_validate(booking)
     resp.items = items
     resp.logs = logs
+    resp.refund_status = refund_status
+    resp.price_diff = price_diff
+    resp.additional_amount_due = additional_amount_due
     return resp
 
 
@@ -109,13 +132,29 @@ def _get_booking_or_404(db: Session, booking_id: uuid.UUID) -> Booking:
     return booking
 
 
+def _ensure_hotel_actor_access(hotel_id: uuid.UUID, actor: AuthUser) -> None:
+    if actor.role == "ADMIN":
+        return
+    if actor.role == "HOTEL_STAFF":
+        if actor.hotel_id is not None and actor.hotel_id == hotel_id:
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
+    if actor.role == "HOTEL_PARTNER":
+        if actor.hotel_id is not None and actor.hotel_id == hotel_id:
+            return
+        hotel = get_hotel_internal(hotel_id)
+        if hotel is not None and hotel.get("partner_user_id") == str(actor.user_id):
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
+
+
 def _ensure_booking_access(booking: Booking, actor: AuthUser) -> None:
     if actor.role == "ADMIN":
         return
     if actor.role in ("HOTEL_PARTNER", "HOTEL_STAFF"):
-        if actor.hotel_id is None or actor.hotel_id == booking.hotel_id:
-            return
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
+        _ensure_hotel_actor_access(booking.hotel_id, actor)
+        return
     if booking.customer_id != actor.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this booking")
 
@@ -206,7 +245,7 @@ def create_booking(
             booking_id=booking_id,
             booking_code=_generate_booking_code(),
             idempotency_key=idem_key,
-            source=BookingSource.ONLINE,
+            source=BookingSource.OTA,
             customer_id=actor.user_id,
             hotel_id=payload.hotel_id,
             primary_guest_name=payload.primary_guest_name,
@@ -247,7 +286,7 @@ def create_booking(
                 booking_id=booking.booking_id,
                 old_status=None,
                 new_status=BookingStatus.PENDING_PAYMENT,
-                reason="Online booking created with 15m hold",
+                reason="OTA booking created with 15m hold",
                 changed_by_user_id=actor.user_id,
             )
         )
@@ -257,6 +296,15 @@ def create_booking(
         for hid in hold_ids:
             release_hold(hid)
         raise
+
+    if payload.require_vat_invoice and payload.vat_info is not None:
+        register_vat_invoice_internal(
+            booking.booking_id,
+            payload.vat_info.model_dump(mode="json"),
+            room_subtotal + service_charge,
+            vat_amount,
+            total_amount,
+        )
 
     set_idempotency_booking_id(idem_key, booking.booking_id)
     publish_booking_delay_15m(booking.booking_id, hold_ids)
@@ -272,8 +320,7 @@ def create_walkin_booking(
     hotel_id = actor.hotel_id if actor.hotel_id is not None else payload.hotel_id
     if hotel_id is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="hotel_id is required")
-    if actor.role != "ADMIN" and actor.hotel_id is not None and payload.hotel_id and payload.hotel_id != actor.hotel_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot create walk-in for another hotel")
+    _ensure_hotel_actor_access(hotel_id, actor)
 
     booking_id = uuid.uuid4()
     quotes, hold_ids, room_subtotal, service_charge, vat_amount, total_amount = _quote_and_hold_items(
@@ -346,6 +393,15 @@ def create_walkin_booking(
             release_hold(hid)
         raise
 
+    if payload.require_vat_invoice and payload.vat_info is not None:
+        register_vat_invoice_internal(
+            booking.booking_id,
+            payload.vat_info.model_dump(mode="json"),
+            room_subtotal + service_charge,
+            vat_amount,
+            total_amount,
+        )
+
     db.refresh(booking)
     return _build_booking_response(db, booking)
 
@@ -354,8 +410,22 @@ def list_my_bookings(db: Session, actor: AuthUser) -> list[BookingResponse]:
     stmt = select(Booking)
     if actor.role == "ADMIN":
         pass
-    elif actor.role in ("HOTEL_PARTNER", "HOTEL_STAFF") and actor.hotel_id is not None:
+    elif actor.role == "HOTEL_STAFF":
+        if actor.hotel_id is None:
+            return []
         stmt = stmt.where(Booking.hotel_id == actor.hotel_id)
+    elif actor.role == "HOTEL_PARTNER":
+        owned_ids: set[uuid.UUID] = set()
+        if actor.hotel_id is not None:
+            owned_ids.add(actor.hotel_id)
+        for h in list_partner_hotels_internal(actor.user_id):
+            try:
+                owned_ids.add(uuid.UUID(str(h["hotel_id"])))
+            except (KeyError, ValueError):
+                continue
+        if not owned_ids:
+            return []
+        stmt = stmt.where(Booking.hotel_id.in_(owned_ids))
     else:
         stmt = stmt.where(Booking.customer_id == actor.user_id)
 
@@ -372,6 +442,11 @@ def get_booking_detail(db: Session, booking_id: uuid.UUID, actor: AuthUser) -> B
 def get_booking_internal(db: Session, booking_id: uuid.UUID) -> BookingResponse:
     booking = _get_booking_or_404(db, booking_id)
     return _build_booking_response(db, booking)
+
+
+def _any_stay_checked_in_or_out(booking_id: uuid.UUID) -> bool:
+    stays = get_stays_by_booking(booking_id)
+    return any(s.get("status") in ("CHECKED_IN", "CHECKED_OUT") for s in stays)
 
 
 def modify_booking(
@@ -391,7 +466,13 @@ def modify_booking(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Cannot modify booking in status {booking.status.value}",
         )
+    if _any_stay_checked_in_or_out(booking.booking_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot modify booking after guest check-in; use front desk folio adjustments",
+        )
 
+    old_total = booking.total_amount
     old_items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
     old_hold_ids = [
         item.policy_snapshot_json["hold_id"]
@@ -408,8 +489,13 @@ def modify_booking(
         items=payload.items,
     )
 
+    price_diff = total_amount - old_total
+    additional_due = max(0, total_amount - booking.paid_amount)
+    refund_due = max(0, booking.paid_amount - total_amount)
+    old_status = booking.status
+
     try:
-        if booking.status in (BookingStatus.CONFIRMED, BookingStatus.PARTIALLY_PAID):
+        if old_status in (BookingStatus.CONFIRMED, BookingStatus.PARTIALLY_PAID):
             for hid in new_hold_ids:
                 confirm_hold(hid)
 
@@ -426,7 +512,20 @@ def modify_booking(
         if payload.special_requests is not None:
             booking.special_requests = payload.special_requests
 
+        if booking.paid_amount > 0:
+            if total_amount > booking.paid_amount:
+                booking.status = BookingStatus.PARTIALLY_PAID
+            elif total_amount < booking.paid_amount:
+                booking.paid_amount = total_amount
+                booking.refunded_amount = booking.refunded_amount + refund_due
+                booking.status = BookingStatus.CONFIRMED
+            else:
+                booking.status = BookingStatus.CONFIRMED
+
         for item, quote in zip(payload.items, quotes, strict=True):
+            policy = dict(quote["policy_snapshot_json"])
+            if booking.source == BookingSource.WALK_IN:
+                policy["commission_rate"] = "0.0000"
             db.add(
                 BookingItem(
                     booking_id=booking.booking_id,
@@ -436,17 +535,23 @@ def modify_booking(
                     num_adults=item.num_adults,
                     num_children=item.num_children,
                     unit_price_snapshot=int(quote["unit_price_snapshot"]),
-                    policy_snapshot_json=quote["policy_snapshot_json"],
+                    policy_snapshot_json=policy,
                     subtotal=int(quote["price"]["total_amount"]),
                 )
             )
 
+        diff_note = f"price_diff={price_diff}"
+        if refund_due > 0:
+            diff_note = f"{diff_note}, refund_due={refund_due}"
+        elif additional_due > 0 and booking.paid_amount > 0:
+            diff_note = f"{diff_note}, additional_due={additional_due}"
+
         db.add(
             BookingLog(
                 booking_id=booking.booking_id,
-                old_status=booking.status,
+                old_status=old_status,
                 new_status=booking.status,
-                reason=f"Modified stay dates to {payload.check_in_date} -> {payload.check_out_date}",
+                reason=f"Modified stay dates to {payload.check_in_date} -> {payload.check_out_date} ({diff_note})",
                 changed_by_user_id=actor.user_id,
             )
         )
@@ -460,16 +565,39 @@ def modify_booking(
     for old_hid in old_hold_ids:
         release_hold(old_hid)
 
+    refund_status: str | None = None
+    if refund_due > 0 or booking.require_vat_invoice:
+        settlement = trigger_modify_settlement(
+            booking_id=booking.booking_id,
+            new_room_subtotal=room_subtotal,
+            new_service_charge=service_charge,
+            new_vat_amount=vat_amount,
+            new_total_amount=total_amount,
+            refund_amount=refund_due,
+            reason="Booking modification settlement",
+        )
+        if settlement:
+            refund_status = settlement.get("refund_status")
+
     recipient = booking.primary_guest_email or actor.email
     publish_email_event(
         user_id=actor.user_id,
         email_type="MODIFICATION",
         recipient_email=recipient,
         subject=f"Booking Modified - {booking.booking_code}",
-        body=f"Your booking {booking.booking_code} was updated to {booking.check_in_date} - {booking.check_out_date}.",
+        body=(
+            f"Your booking {booking.booking_code} was updated to {booking.check_in_date} - {booking.check_out_date}. "
+            f"New total: {total_amount} VND (diff: {price_diff:+d} VND, refund: {refund_due} VND)."
+        ),
     )
     db.refresh(booking)
-    return _build_booking_response(db, booking)
+    return _build_booking_response(
+        db,
+        booking,
+        refund_status=refund_status,
+        price_diff=price_diff,
+        additional_amount_due=additional_due if booking.paid_amount > 0 else total_amount,
+    )
 
 
 def request_booking_otp(
@@ -498,23 +626,142 @@ def request_booking_otp(
     )
 
 
-def _calculate_refund_amount(booking: Booking, items: list[BookingItem]) -> int:
-    if booking.paid_amount <= 0 or not items:
-        return 0
+def _parse_hhmm(value: str, fallback: time) -> time:
+    try:
+        parts = value.strip().split(":")
+        return time(int(parts[0]), int(parts[1]) if len(parts) > 1 else 0)
+    except (ValueError, IndexError):
+        return fallback
 
-    first_policy = items[0].policy_snapshot_json or {}
-    if not first_policy.get("is_refundable", True):
-        return 0
 
-    free_cancel_hours = first_policy.get("free_cancel_hours")
-    if free_cancel_hours is None:
-        return booking.paid_amount
+def _allocate_item_totals(booking: Booking, items: list[BookingItem]) -> list[int]:
+    if not items:
+        return []
+    sub_sum = sum(int(i.subtotal or 0) for i in items)
+    if sub_sum == booking.total_amount:
+        return [int(i.subtotal) for i in items]
+    if sub_sum <= 0:
+        base = booking.total_amount // len(items)
+        totals = [base for _ in items]
+        totals[-1] += booking.total_amount - sum(totals)
+        return totals
 
-    checkin_dt = datetime.combine(booking.check_in_date, time(14, 0), tzinfo=VN_TZ)
-    hours_until = (checkin_dt - datetime.now(VN_TZ)).total_seconds() / 3600.0
-    if hours_until >= int(free_cancel_hours):
-        return booking.paid_amount
-    return _round_vnd(Decimal(booking.paid_amount) * Decimal("0.5"))
+    totals: list[int] = []
+    allocated = 0
+    for idx, item in enumerate(items):
+        if idx == len(items) - 1:
+            totals.append(max(0, booking.total_amount - allocated))
+        else:
+            share = _round_vnd(Decimal(booking.total_amount) * Decimal(int(item.subtotal)) / Decimal(sub_sum))
+            totals.append(share)
+            allocated += share
+    return totals
+
+
+def _calculate_cancellation_breakdown(
+    booking: Booking,
+    items: list[BookingItem],
+    now_vn: datetime | None = None,
+) -> tuple[int, int, int, bool, list[CancelItemBreakdown]]:
+    if booking.status == BookingStatus.PENDING_PAYMENT or booking.paid_amount <= 0:
+        breakdowns = []
+        item_totals = _allocate_item_totals(booking, items)
+        for item, item_total in zip(items, item_totals, strict=True):
+            policy = item.policy_snapshot_json or {}
+            breakdowns.append(
+                CancelItemBreakdown(
+                    item_id=item.item_id,
+                    room_type_id=item.room_type_id,
+                    item_total=item_total,
+                    is_refundable=bool(policy.get("is_refundable", True)),
+                    free_cancel_hours=policy.get("free_cancel_hours"),
+                    penalty_rate=Decimal("0.0000"),
+                    penalty_amount=0,
+                )
+            )
+        return 0, 0, 0, True, breakdowns
+
+    ref_vn = now_vn.astimezone(VN_TZ) if now_vn is not None else datetime.now(VN_TZ)
+    item_totals = _allocate_item_totals(booking, items)
+    breakdowns: list[CancelItemBreakdown] = []
+
+    for item, item_total in zip(items, item_totals, strict=True):
+        policy = item.policy_snapshot_json or {}
+        is_refundable = bool(policy.get("is_refundable", True))
+        free_cancel_hours = policy.get("free_cancel_hours")
+        checkin_time = _parse_hhmm(str(policy.get("check_in_time") or "14:00"), time(14, 0))
+        checkin_dt = datetime.combine(booking.check_in_date, checkin_time, tzinfo=VN_TZ)
+        hours_until = (checkin_dt - ref_vn).total_seconds() / 3600.0
+
+        if not is_refundable:
+            penalty_rate = Decimal("1.0000")
+            penalty_amount = item_total
+        elif free_cancel_hours is None or hours_until >= int(free_cancel_hours):
+            penalty_rate = Decimal("0.0000")
+            penalty_amount = 0
+        else:
+            penalty_rate = Decimal(str(policy.get("cancellation_penalty_rate", "0.5000")))
+            penalty_amount = _round_vnd(Decimal(item_total) * penalty_rate)
+
+        breakdowns.append(
+            CancelItemBreakdown(
+                item_id=item.item_id,
+                room_type_id=item.room_type_id,
+                item_total=item_total,
+                is_refundable=is_refundable,
+                free_cancel_hours=int(free_cancel_hours) if free_cancel_hours is not None else None,
+                penalty_rate=penalty_rate,
+                penalty_amount=penalty_amount,
+            )
+        )
+
+    scheduled_penalty = min(booking.total_amount, sum(b.penalty_amount for b in breakdowns))
+    retained_penalty = min(booking.paid_amount, scheduled_penalty)
+    refund_amount = max(0, booking.paid_amount - retained_penalty)
+    is_free = scheduled_penalty == 0
+    return scheduled_penalty, retained_penalty, refund_amount, is_free, breakdowns
+
+
+def preview_cancel_booking(
+    db: Session,
+    booking_id: uuid.UUID,
+    actor: AuthUser,
+    now_vn: datetime | None = None,
+) -> BookingCancelPreviewResponse:
+    booking = _get_booking_or_404(db, booking_id)
+    _ensure_booking_access(booking, actor)
+
+    items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
+    scheduled_penalty, retained_penalty, refund_amount, is_free, breakdowns = _calculate_cancellation_breakdown(
+        booking, items, now_vn=now_vn
+    )
+
+    can_cancel = booking.status in (
+        BookingStatus.PENDING_PAYMENT,
+        BookingStatus.PARTIALLY_PAID,
+        BookingStatus.CONFIRMED,
+    )
+    block_reason: str | None = None
+    if not can_cancel:
+        block_reason = f"Booking cannot be cancelled in status {booking.status.value}"
+    elif _any_stay_checked_in_or_out(booking.booking_id):
+        can_cancel = False
+        block_reason = "Guest has already checked in; please process Early Check-out at front desk"
+
+    return BookingCancelPreviewResponse(
+        booking_id=booking.booking_id,
+        booking_code=booking.booking_code,
+        status=booking.status,
+        total_amount=booking.total_amount,
+        paid_amount=booking.paid_amount,
+        scheduled_penalty_amount=scheduled_penalty,
+        retained_penalty_amount=retained_penalty,
+        refund_amount=refund_amount,
+        is_free_cancel=is_free,
+        can_cancel=can_cancel,
+        block_reason=block_reason,
+        item_breakdowns=breakdowns,
+    )
 
 
 def cancel_booking(
@@ -522,10 +769,18 @@ def cancel_booking(
     booking_id: uuid.UUID,
     actor: AuthUser,
     payload: BookingCancelRequest,
+    now_vn: datetime | None = None,
 ) -> BookingResponse:
     booking = _get_booking_or_404(db, booking_id)
     _ensure_booking_access(booking, actor)
     _assert_transition(booking.status, BookingStatus.CANCELLED)
+
+    if _any_stay_checked_in_or_out(booking.booking_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Guest has already checked in; cannot cancel booking online",
+        )
+
     verify_otp("CANCEL", actor.user_id, booking.booking_id, payload.otp_code)
 
     items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
@@ -534,10 +789,16 @@ def cancel_booking(
         for item in items
         if isinstance(item.policy_snapshot_json, dict) and item.policy_snapshot_json.get("hold_id")
     ]
-    refund_amount = _calculate_refund_amount(booking, items)
+    scheduled_penalty, retained_penalty, refund_amount, _is_free, _breakdowns = _calculate_cancellation_breakdown(
+        booking, items, now_vn=now_vn
+    )
 
+    now = datetime.now(timezone.utc)
     old_status = booking.status
     booking.status = BookingStatus.CANCELLED
+    booking.cancelled_at = now
+    booking.cancellation_penalty_amount = retained_penalty
+    booking.refunded_amount = refund_amount
     db.add(
         BookingLog(
             booking_id=booking.booking_id,
@@ -552,8 +813,20 @@ def cancel_booking(
     for hid in hold_ids:
         release_hold(hid)
 
-    if refund_amount > 0:
-        trigger_refund(booking.booking_id, refund_amount, payload.reason or "Booking cancellation refund")
+    invalidate_stays_for_booking(booking.booking_id, "CANCELLED")
+    publish_booking_event(
+        "booking.cancelled",
+        {"booking_id": str(booking.booking_id), "reason_status": "CANCELLED"},
+    )
+
+    settlement = trigger_cancel_settlement(
+        booking_id=booking.booking_id,
+        refund_amount=refund_amount,
+        retained_penalty_amount=retained_penalty,
+        reason=payload.reason or "Booking cancellation refund",
+        simulate_gateway_failure=payload.simulate_gateway_failure,
+    )
+    refund_status = settlement.get("refund_status") if settlement else None
 
     recipient = booking.primary_guest_email or actor.email
     publish_email_event(
@@ -561,8 +834,95 @@ def cancel_booking(
         email_type="CANCELLATION",
         recipient_email=recipient,
         subject=f"Booking Cancelled - {booking.booking_code}",
-        body=f"Booking {booking.booking_code} is cancelled. Refund eligible: {refund_amount} VND.",
+        body=(
+            f"Booking {booking.booking_code} is cancelled. "
+            f"Scheduled penalty: {scheduled_penalty} VND, Retained: {retained_penalty} VND, "
+            f"Refund amount: {refund_amount} VND."
+        ),
     )
+    db.refresh(booking)
+    return _build_booking_response(db, booking, refund_status=refund_status)
+
+
+def notify_late_arrival(
+    db: Session,
+    booking_id: uuid.UUID,
+    actor: AuthUser,
+    payload: LateArrivalRequest,
+) -> BookingResponse:
+    booking = _get_booking_or_404(db, booking_id)
+    _ensure_booking_access(booking, actor)
+    if booking.status not in (BookingStatus.CONFIRMED, BookingStatus.PARTIALLY_PAID):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot flag late arrival for booking in status {booking.status.value}",
+        )
+    booking.late_arrival_notified = True
+    db.add(
+        BookingLog(
+            booking_id=booking.booking_id,
+            old_status=booking.status,
+            new_status=booking.status,
+            reason=f"LATE_ARRIVAL notified: {payload.note or 'Guest arriving late'}",
+            changed_by_user_id=actor.user_id,
+        )
+    )
+    db.commit()
+    db.refresh(booking)
+    return _build_booking_response(db, booking)
+
+
+def _execute_no_show(
+    db: Session,
+    booking: Booking,
+    changed_by_user_id: uuid.UUID | None,
+    reason: str,
+) -> BookingResponse:
+    _assert_transition(booking.status, BookingStatus.NO_SHOW)
+    if _any_stay_checked_in_or_out(booking.booking_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot mark NO_SHOW: guest has already checked in",
+        )
+
+    items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
+    hold_ids = [
+        item.policy_snapshot_json["hold_id"]
+        for item in items
+        if isinstance(item.policy_snapshot_json, dict) and item.policy_snapshot_json.get("hold_id")
+    ]
+
+    old_status = booking.status
+    booking.status = BookingStatus.NO_SHOW
+    booking.cancellation_penalty_amount = booking.paid_amount
+    db.add(
+        BookingLog(
+            booking_id=booking.booking_id,
+            old_status=old_status,
+            new_status=BookingStatus.NO_SHOW,
+            reason=reason,
+            changed_by_user_id=changed_by_user_id,
+        )
+    )
+    db.commit()
+
+    # Release only remaining nights [check_in_date + 1, check_out_date), retaining night 1.
+    release_from = booking.check_in_date + timedelta(days=1)
+    for hid in hold_ids:
+        release_hold(hid, from_date=release_from)
+
+    invalidate_stays_for_booking(booking.booking_id, "NO_SHOW")
+    publish_booking_event(
+        "booking.no_show",
+        {"booking_id": str(booking.booking_id), "reason_status": "NO_SHOW"},
+    )
+    trigger_cancel_settlement(
+        booking_id=booking.booking_id,
+        refund_amount=0,
+        retained_penalty_amount=booking.paid_amount,
+        reason=reason,
+    )
+
     db.refresh(booking)
     return _build_booking_response(db, booking)
 
@@ -575,33 +935,42 @@ def mark_no_show(
 ) -> BookingResponse:
     booking = _get_booking_or_404(db, booking_id)
     _ensure_booking_access(booking, actor)
-    _assert_transition(booking.status, BookingStatus.NO_SHOW)
+    return _execute_no_show(
+        db,
+        booking,
+        actor.user_id,
+        payload.reason or "Guest did not arrive (No-show)",
+    )
 
-    items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
-    hold_ids = [
-        item.policy_snapshot_json["hold_id"]
-        for item in items
-        if isinstance(item.policy_snapshot_json, dict) and item.policy_snapshot_json.get("hold_id")
-    ]
 
-    old_status = booking.status
-    booking.status = BookingStatus.NO_SHOW
-    db.add(
-        BookingLog(
-            booking_id=booking.booking_id,
-            old_status=old_status,
-            new_status=BookingStatus.NO_SHOW,
-            reason=payload.reason or "Guest did not arrive (No-show)",
-            changed_by_user_id=actor.user_id,
+def process_overdue_no_shows(db: Session, now_vn: datetime | None = None) -> list[uuid.UUID]:
+    ref_vn = now_vn.astimezone(VN_TZ) if now_vn is not None else datetime.now(VN_TZ)
+    candidates = list(
+        db.scalars(
+            select(Booking).where(
+                Booking.status.in_([BookingStatus.CONFIRMED, BookingStatus.PARTIALLY_PAID]),
+                Booking.late_arrival_notified.is_(False),
+            )
         )
     )
-    db.commit()
-
-    for hid in hold_ids:
-        release_hold(hid)
-
-    db.refresh(booking)
-    return _build_booking_response(db, booking)
+    marked_ids: list[uuid.UUID] = []
+    for booking in candidates:
+        cutoff_dt = datetime.combine(booking.check_in_date + timedelta(days=1), time(12, 0), tzinfo=VN_TZ)
+        if ref_vn < cutoff_dt:
+            continue
+        if _any_stay_checked_in_or_out(booking.booking_id):
+            continue
+        try:
+            _execute_no_show(
+                db,
+                booking,
+                None,
+                f"Auto No-Show cutoff reached ({cutoff_dt.isoformat()})",
+            )
+            marked_ids.append(booking.booking_id)
+        except HTTPException:
+            continue
+    return marked_ids
 
 
 def expire_booking_if_pending(db: Session, booking_id: uuid.UUID) -> Booking | None:
@@ -652,10 +1021,25 @@ def apply_payment_succeeded(
 
     if booking.status == BookingStatus.EXPIRED and not allow_expired_recovery:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already expired")
+    if booking.status in (
+        BookingStatus.CANCELLED,
+        BookingStatus.NO_SHOW,
+        BookingStatus.COMPLETED,
+        BookingStatus.OVERPAID_CONFLICT,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot apply payment to booking in status {booking.status.value}",
+        )
 
     old_status = booking.status
     booking.paid_amount = booking.paid_amount + paid_amount
-    new_status = BookingStatus.CONFIRMED if booking.paid_amount >= booking.total_amount else BookingStatus.PARTIALLY_PAID
+    if old_status == BookingStatus.CHECKED_IN:
+        new_status = BookingStatus.CHECKED_IN
+    elif booking.paid_amount >= booking.total_amount:
+        new_status = BookingStatus.CONFIRMED
+    else:
+        new_status = BookingStatus.PARTIALLY_PAID
     booking.status = new_status
 
     items = list(db.scalars(select(BookingItem).where(BookingItem.booking_id == booking.booking_id)))
@@ -674,6 +1058,28 @@ def apply_payment_succeeded(
             old_status=old_status,
             new_status=new_status,
             reason=reason,
+            changed_by_user_id=None,
+        )
+    )
+    db.commit()
+    db.refresh(booking)
+    return _build_booking_response(db, booking)
+
+
+def mark_booking_checked_in(db: Session, booking_id: uuid.UUID) -> BookingResponse:
+    booking = _get_booking_or_404(db, booking_id)
+    _assert_transition(booking.status, BookingStatus.CHECKED_IN)
+    if booking.status == BookingStatus.CHECKED_IN:
+        return _build_booking_response(db, booking)
+
+    old_status = booking.status
+    booking.status = BookingStatus.CHECKED_IN
+    db.add(
+        BookingLog(
+            booking_id=booking.booking_id,
+            old_status=old_status,
+            new_status=BookingStatus.CHECKED_IN,
+            reason="Guest checked in at front desk",
             changed_by_user_id=None,
         )
     )

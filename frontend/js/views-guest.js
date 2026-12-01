@@ -79,6 +79,27 @@
       depositField.hidden = stageSelect.value !== "DEPOSIT";
     });
 
+    const paymentOtpInput = el("input", { type: "text", maxLength: 6, placeholder: "Mã OTP 6 số" });
+    const reqPayOtpBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Gửi OTP thanh toán" });
+    const paymentOtpHint = el("span", { className: "muted", text: "Bắt buộc xác thực OTP khi thanh toán trực tuyến." });
+    const paymentOtpField = el(
+      "div",
+      { className: "field", style: "margin-top:10px" },
+      el("label", { text: "Mã OTP thanh toán" }),
+      el("div", { className: "row-gap-sm" }, paymentOtpInput, reqPayOtpBtn),
+      paymentOtpHint
+    );
+    reqPayOtpBtn.onclick = async () => {
+      reqPayOtpBtn.disabled = true;
+      try {
+        const res = await apiRequest("POST", "/api/v1/payments/otp", { body: { booking_id: booking.booking_id } });
+        if (res.dev_otp_code) paymentOtpInput.value = res.dev_otp_code;
+        paymentOtpHint.textContent = `OTP đã gửi (Dev: ${res.dev_otp_code || "kiểm tra email"}, hiệu lực ${res.expires_in_seconds}s).`;
+      } finally {
+        reqPayOtpBtn.disabled = false;
+      }
+    };
+
     const gatewaySelect = el(
       "select",
       { className: "payment-gateway-state", "aria-hidden": "true", tabindex: "-1" },
@@ -119,6 +140,7 @@
         if (!radio.checked) return;
         gatewaySelect.value = method.value;
         methodCards.forEach((item) => item.classList.toggle("selected", item === card));
+        paymentOtpField.hidden = method.value === "CASH";
         initBtn.textContent = method.value === "CASH" ? "Xác nhận thanh toán tại khách sạn" : `Thanh toán qua ${method.name}`;
       });
       return card;
@@ -136,6 +158,35 @@
         if (stageSelect.value === "DEPOSIT") {
           payload.amount = Number(depositAmountInput.value);
         }
+        if (gatewaySelect.value !== "CASH") {
+          if (!paymentOtpInput.value.trim()) {
+            const otpRes = await apiRequest("POST", "/api/v1/payments/otp", { body: { booking_id: booking.booking_id } });
+            if (otpRes.dev_otp_code) {
+              paymentOtpInput.value = otpRes.dev_otp_code;
+              paymentOtpHint.textContent = `OTP đã tạo tự động (Dev: ${otpRes.dev_otp_code}).`;
+            } else {
+              showToast("Vui lòng nhập mã OTP thanh toán đã gửi qua email.", "info");
+              return;
+            }
+          }
+          payload.otp_code = paymentOtpInput.value.trim();
+        }
+
+        if (gatewaySelect.value === "VNPAY") {
+          const vnpRes = await apiRequest("POST", "/api/v1/payments/vnpay/create-payment-url", {
+            body: {
+              order_id: booking.booking_id,
+              booking_id: booking.booking_id,
+              payment_stage: stageSelect.value,
+              amount: stageSelect.value === "DEPOSIT" ? Number(depositAmountInput.value) : remaining,
+              otp_code: payload.otp_code,
+            },
+          });
+          showToast("Đang chuyển hướng sang cổng thanh toán VNPay Sandbox...", "info");
+          window.location.href = vnpRes.payment_url;
+          return;
+        }
+
         const payment = await apiRequest("POST", "/api/v1/payments/init", { body: payload });
 
         if (payment.status === "PAID") {
@@ -217,6 +268,7 @@
             el("div", { className: "field" }, el("label", { text: "Hình thức thanh toán" }), stageSelect),
             depositField
           ),
+          paymentOtpField,
           el("p", { className: "payment-note", text: "Mức giá đã bao gồm tiền phòng, phí dịch vụ và VAT." })
         ),
         el(
@@ -289,12 +341,40 @@
     const emailInput = el("input", { type: "email", value: state.user.email || "" });
     const reqInput = el("textarea", { rows: 2, placeholder: "Phòng tầng cao, yên tĩnh, nhận phòng muộn..." });
     const vatCheckbox = el("input", { type: "checkbox" });
+    const vatBuyerNameIn = el("input", { type: "text", placeholder: "Company Legal Name" });
+    const vatTaxCodeIn = el("input", { type: "text", placeholder: "e.g. 0312345678" });
+    const vatAddressIn = el("input", { type: "text", placeholder: "Registered company address" });
+    const vatEmailIn = el("input", { type: "email", value: state.user.email || "", placeholder: "finance@company.vn" });
+    const vatFieldsWrap = el(
+      "div",
+      { className: "form-grid", style: "margin-top:10px", hidden: true },
+      el("div", { className: "field" }, el("label", { text: "Company / Buyer Name" }), vatBuyerNameIn),
+      el("div", { className: "field" }, el("label", { text: "Tax Code (MST)" }), vatTaxCodeIn),
+      el("div", { className: "field" }, el("label", { text: "Company Address" }), vatAddressIn),
+      el("div", { className: "field" }, el("label", { text: "VAT Receiver Email" }), vatEmailIn)
+    );
+    vatCheckbox.addEventListener("change", () => {
+      vatFieldsWrap.hidden = !vatCheckbox.checked;
+    });
     const submitBtn = el("button", { type: "button", className: "btn btn-primary", text: "Tiếp tục đặt phòng" });
 
     submitBtn.onclick = async () => {
       if (!nameInput.value.trim() || !phoneInput.value.trim()) {
         showToast("Vui lòng nhập họ tên và số điện thoại.", "error");
         return;
+      }
+      let vatInfo = null;
+      if (vatCheckbox.checked) {
+        if (!vatBuyerNameIn.value.trim() || !vatTaxCodeIn.value.trim() || !vatAddressIn.value.trim() || !vatEmailIn.value.trim()) {
+          showToast("Vui lòng nhập đầy đủ thông tin xuất hóa đơn VAT.", "error");
+          return;
+        }
+        vatInfo = {
+          buyer_name: vatBuyerNameIn.value.trim(),
+          buyer_tax_code: vatTaxCodeIn.value.trim(),
+          buyer_address: vatAddressIn.value.trim(),
+          receiver_email: vatEmailIn.value.trim(),
+        };
       }
       submitBtn.disabled = true;
       try {
@@ -309,6 +389,7 @@
             primary_guest_email: emailInput.value.trim() || null,
             special_requests: reqInput.value.trim() || null,
             require_vat_invoice: vatCheckbox.checked,
+            vat_info: vatInfo,
             idempotency_key: idemKey,
             items: [
               {
@@ -359,6 +440,7 @@
         el("div", { className: "booking-step-title booking-step-secondary" }, el("span", { text: "02" }), el("strong", { text: "Yêu cầu đặc biệt" })),
         el("div", { className: "field" }, el("label", { text: "Ghi chú cho khách sạn (không bắt buộc)" }), reqInput),
         el("label", { className: "check-label booking-vat" }, vatCheckbox, "Tôi cần hóa đơn VAT cho công ty"),
+        vatFieldsWrap,
         el(
           "div",
           { className: "modal-actions" },
@@ -744,19 +826,22 @@
     );
   }
 
-  function openCancelOtpModal(booking, onDone) {
+  async function openCancelOtpModal(booking, onDone) {
+    const previewBox = el("div", { className: "summary-box", style: "margin-bottom:12px", text: "Loading refund preview..." });
     const otpInput = el("input", { type: "text", maxLength: 6, placeholder: "6-digit code" });
     const reasonInput = el("input", { type: "text", placeholder: "Optional cancellation reason" });
     const hintBox = el("div", { className: "summary-box", style: "margin-bottom:12px", text: "Request a verification OTP to confirm cancellation." });
     const reqOtpBtn = el("button", { type: "button", className: "btn btn-secondary", text: "Send OTP" });
     const confirmBtn = el("button", { type: "button", className: "btn btn-danger", text: "Confirm Cancellation", disabled: true });
 
+    let canCancel = true;
+
     reqOtpBtn.onclick = async () => {
       reqOtpBtn.disabled = true;
       try {
         const res = await apiRequest("POST", `/api/v1/bookings/${booking.booking_id}/otp`, { body: { purpose: "CANCEL" } });
         otpInput.value = res.dev_otp_code;
-        confirmBtn.disabled = false;
+        confirmBtn.disabled = !canCancel;
         hintBox.textContent = `OTP dispatched (Dev preview code: ${res.dev_otp_code}, expires in ${res.expires_in_seconds}s).`;
         showToast("Verification OTP generated.", "info");
       } finally {
@@ -767,14 +852,14 @@
     confirmBtn.onclick = async () => {
       confirmBtn.disabled = true;
       try {
-        await apiRequest("POST", `/api/v1/bookings/${booking.booking_id}/cancel`, {
+        const cancelled = await apiRequest("POST", `/api/v1/bookings/${booking.booking_id}/cancel`, {
           body: { otp_code: otpInput.value.trim(), reason: reasonInput.value.trim() || null },
         });
-        showToast(`Booking ${booking.booking_code} cancelled.`, "success");
+        showToast(`Booking ${booking.booking_code} cancelled. Refund: ${formatVnd(cancelled.refunded_amount || 0)}.`, "success");
         closeModal();
         if (onDone) onDone();
       } finally {
-        confirmBtn.disabled = false;
+        confirmBtn.disabled = !canCancel;
       }
     };
 
@@ -783,6 +868,7 @@
       el(
         "div",
         {},
+        previewBox,
         hintBox,
         el("div", { style: "margin-bottom:12px" }, reqOtpBtn),
         el(
@@ -799,15 +885,100 @@
         )
       )
     );
+
+    try {
+      const preview = await apiRequest("GET", `/api/v1/bookings/${booking.booking_id}/cancel-preview`, { silentError: true });
+      canCancel = Boolean(preview.can_cancel);
+      if (!canCancel) {
+        reqOtpBtn.disabled = true;
+        confirmBtn.disabled = true;
+      }
+      setChildren(
+        previewBox,
+        el("div", { className: "row-between" }, el("strong", { text: "Refund Preview" }), badge(preview.is_free_cancel ? "Free Cancel" : "Penalty Applies", preview.is_free_cancel ? "success" : "warning")),
+        el("div", { className: "muted", style: "margin-top:6px", text: `Total: ${formatVnd(preview.total_amount)} | Paid: ${formatVnd(preview.paid_amount)}` }),
+        el("div", { className: "muted", text: `Cancellation Fee (Retained): ${formatVnd(preview.retained_penalty_amount)} | Refund Amount: ${formatVnd(preview.refund_amount)}` }),
+        preview.block_reason ? el("div", { style: "color:var(--danger);margin-top:6px;font-weight:600", text: preview.block_reason }) : null
+      );
+    } catch (_) {
+      previewBox.textContent = "Could not load cancellation preview.";
+    }
+  }
+
+  function openModifyBookingModal(booking, onDone) {
+    const ciIn = el("input", { type: "date", value: booking.check_in_date });
+    const coIn = el("input", { type: "date", value: booking.check_out_date });
+    const reqIn = el("textarea", { rows: 2, value: booking.special_requests || "" });
+    const infoBox = el("div", { className: "summary-box", style: "margin-bottom:12px", text: `Current Total: ${formatVnd(booking.total_amount)} | Paid: ${formatVnd(booking.paid_amount)}` });
+    const saveBtn = el("button", { type: "button", className: "btn btn-primary", text: "Save Modified Dates" });
+
+    saveBtn.onclick = async () => {
+      if (!ciIn.value || !coIn.value || coIn.value <= ciIn.value) {
+        showToast("Check-out date must be after check-in date.", "error");
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        const itemsPayload = (booking.items || []).map((it) => ({
+          room_type_id: it.room_type_id,
+          rate_plan_id: it.rate_plan_id,
+          rooms_count: Number(it.rooms_count || 1),
+          num_adults: Number(it.num_adults || 1),
+          num_children: Number(it.num_children || 0),
+        }));
+        const updated = await apiRequest("PATCH", `/api/v1/bookings/${booking.booking_id}/modify`, {
+          body: {
+            check_in_date: ciIn.value,
+            check_out_date: coIn.value,
+            items: itemsPayload,
+            special_requests: reqIn.value.trim() || null,
+          },
+        });
+        const diff = Number(updated.price_diff || 0);
+        const msg = diff > 0
+          ? `Modified! Price increased by ${formatVnd(diff)}.`
+          : diff < 0
+            ? `Modified! Price decreased by ${formatVnd(Math.abs(diff))}.`
+            : "Booking dates updated.";
+        showToast(msg, "success");
+        closeModal();
+        if (onDone) onDone();
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+
+    openModal(
+      `Modify Booking — ${booking.booking_code}`,
+      el(
+        "div",
+        {},
+        infoBox,
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "New Check-in" }), ciIn),
+          el("div", { className: "field" }, el("label", { text: "New Check-out" }), coIn)
+        ),
+        el("div", { className: "field", style: "margin-top:10px" }, el("label", { text: "Special Requests" }), reqIn),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          saveBtn
+        )
+      )
+    );
   }
 
   async function openBookingDetailsModal(booking) {
     const body = el("div", {}, el("p", { className: "muted", text: "Loading payments and VAT details..." }));
     openModal(`Booking Details — ${booking.booking_code}`, body, { wide: true });
 
-    const [payments, vatList] = await Promise.all([
+    const [payments, vatList, refunds] = await Promise.all([
       apiRequest("GET", `/api/v1/payments/booking/${booking.booking_id}`, { silentError: true }).catch(() => []),
       apiRequest("GET", `/api/v1/vat-invoices/booking/${booking.booking_id}`, { silentError: true }).catch(() => []),
+      apiRequest("GET", `/api/v1/refunds/booking/${booking.booking_id}`, { silentError: true }).catch(() => []),
     ]);
 
     const logRows = (booking.logs || []).map((l) =>
@@ -828,6 +999,17 @@
         el("td", { text: p.gateway }),
         el("td", { text: formatVnd(p.amount) }),
         el("td", {}, badge(p.status))
+      )
+    );
+
+    const refundRows = refunds.map((r) =>
+      el(
+        "tr",
+        {},
+        el("td", { text: formatVnd(r.refund_amount) }),
+        el("td", { text: r.gateway_refund_id || "-" }),
+        el("td", {}, badge(r.status)),
+        el("td", { text: r.last_error || r.reason || "-" })
       )
     );
 
@@ -852,6 +1034,12 @@
       payRows.length
         ? el("div", { className: "table-wrap" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Stage" }), el("th", { text: "Gateway" }), el("th", { text: "Amount" }), el("th", { text: "Status" }))), el("tbody", {}, payRows)))
         : el("p", { className: "muted", text: "No payment attempts yet." }),
+      refundRows.length
+        ? el("div", {},
+            el("h4", { text: "Refunds", style: "margin:14px 0 6px" }),
+            el("div", { className: "table-wrap" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Amount" }), el("th", { text: "Gateway Ref" }), el("th", { text: "Status" }), el("th", { text: "Note" }))), el("tbody", {}, refundRows)))
+          )
+        : null,
       el("h4", { text: "VAT Invoice", style: "margin:14px 0 6px" }),
       vatSection,
       el("h4", { text: "Status Timeline", style: "margin:14px 0 6px" }),
@@ -949,6 +1137,7 @@
         shown.map((b) => {
           const pct = b.total_amount > 0 ? Math.min(100, Math.round((b.paid_amount / b.total_amount) * 100)) : 100;
           const canPay = ["PENDING_PAYMENT", "PARTIALLY_PAID", "CONFIRMED"].includes(b.status) && b.paid_amount < b.total_amount;
+          const canModify = ["PENDING_PAYMENT", "PARTIALLY_PAID", "CONFIRMED"].includes(b.status);
           const canCancel = ["PENDING_PAYMENT", "PARTIALLY_PAID", "CONFIRMED"].includes(b.status);
 
           return el(
@@ -985,6 +1174,14 @@
                     className: "btn btn-primary btn-sm",
                     text: b.paid_amount > 0 ? "Pay Remaining Balance" : "Pay Now",
                     onClick: () => openPaymentModal(b, () => renderTripsView(root)),
+                  })
+                : null,
+              canModify
+                ? el("button", {
+                    type: "button",
+                    className: "btn btn-secondary btn-sm",
+                    text: "Modify Dates",
+                    onClick: () => openModifyBookingModal(b, () => renderTripsView(root)),
                   })
                 : null,
               el("button", {
@@ -1054,6 +1251,57 @@
       }
     };
 
+    const eduEmailIn = el("input", { type: "email", value: u.email || "", placeholder: "student@university.edu.vn" });
+    const studentIdIn = el("input", { type: "text", placeholder: "Student ID (optional for .edu)" });
+    const schoolNameIn = el("input", { type: "text", placeholder: "University name" });
+    const stuOtpIn = el("input", { type: "text", maxLength: 6, placeholder: "6-digit OTP" });
+    const stuMsg = el("div", { className: "muted", style: "margin-top:6px" });
+    let pendingVerifyReqId = null;
+
+    const reqStuBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Request Student Verification" });
+    const confirmStuBtn = el("button", { type: "button", className: "btn btn-success btn-sm", text: "Confirm Student OTP", disabled: true });
+
+    reqStuBtn.onclick = async () => {
+      reqStuBtn.disabled = true;
+      try {
+        const res = await apiRequest("POST", "/api/v1/users/me/student-verification/request", {
+          body: {
+            edu_email: eduEmailIn.value.trim(),
+            student_id_number: studentIdIn.value.trim() || null,
+            school_name: schoolNameIn.value.trim() || null,
+          },
+        });
+        pendingVerifyReqId = res.request_id;
+        if (res.dev_otp_code) {
+          stuOtpIn.value = res.dev_otp_code;
+          confirmStuBtn.disabled = false;
+          stuMsg.textContent = `OTP sent (Dev: ${res.dev_otp_code}). Confirm to activate student rate.`;
+        } else {
+          confirmStuBtn.disabled = !eduEmailIn.value.toLowerCase().includes(".edu");
+          stuMsg.textContent = "Verification request submitted for OTP / Admin review.";
+        }
+      } finally {
+        reqStuBtn.disabled = false;
+      }
+    };
+
+    confirmStuBtn.onclick = async () => {
+      if (!pendingVerifyReqId) return;
+      confirmStuBtn.disabled = true;
+      try {
+        await apiRequest("POST", "/api/v1/users/me/student-verification/confirm-otp", {
+          body: { request_id: pendingVerifyReqId, otp_code: stuOtpIn.value.trim() },
+        });
+        const refreshed = await apiRequest("GET", "/api/v1/users/me");
+        saveSession(state.token, refreshed);
+        showToast("Student status verified!", "success");
+        closeModal();
+        if (onUpdated) onUpdated();
+      } finally {
+        confirmStuBtn.disabled = false;
+      }
+    };
+
     openModal(
       "Account Profile",
       el(
@@ -1076,6 +1324,23 @@
           el("div", { className: "field" }, el("label", { text: "Date of Birth" }), dobInput),
           el("div", { className: "field" }, el("label", { text: "Customer Segment" }), segSelect)
         ),
+        !u.student_verified
+          ? el(
+              "div",
+              { className: "summary-box", style: "margin-top:14px" },
+              el("strong", { text: "Student Verification (.edu OTP)" }),
+              el(
+                "div",
+                { className: "form-grid", style: "margin-top:8px" },
+                el("div", { className: "field" }, el("label", { text: ".edu Email" }), eduEmailIn),
+                el("div", { className: "field" }, el("label", { text: "Student ID" }), studentIdIn),
+                el("div", { className: "field" }, el("label", { text: "School" }), schoolNameIn),
+                el("div", { className: "field" }, el("label", { text: "OTP Code" }), stuOtpIn)
+              ),
+              el("div", { className: "row-gap-sm", style: "margin-top:8px" }, reqStuBtn, confirmStuBtn),
+              stuMsg
+            )
+          : null,
         el(
           "div",
           { className: "modal-actions" },
@@ -1117,9 +1382,83 @@
     }
   }
 
+  async function renderVnpayReturnView(root) {
+    const container = el("div", { className: "container", style: "max-width:680px;margin:32px auto" });
+    const card = el(
+      "div",
+      { className: "card" },
+      el("h2", { className: "card-title", text: "Xác thực kết quả thanh toán VNPay" }),
+      el("p", { className: "muted", text: "Đang đối chiếu chữ ký điện tử vnp_SecureHash với máy chủ..." })
+    );
+    container.appendChild(card);
+    root.replaceChildren(container);
+
+    const qs = window.location.search || "";
+    const params = new URLSearchParams(qs);
+    const rawTxnRef = params.get("vnp_TxnRef") || "-";
+
+    const backToTripsBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      text: "Xem đơn đặt phòng",
+      onClick: () => {
+        if (window.location.pathname !== "/") {
+          window.history.replaceState(null, "", "/#trips");
+        }
+        window.StayAppShell.navigate(state.user ? "trips" : "explore");
+      },
+    });
+
+    if (!qs || !params.has("vnp_TxnRef")) {
+      setChildren(
+        card,
+        el("div", { className: "row-between" }, el("h2", { className: "card-title", text: "Thiếu thông tin giao dịch VNPay" }), badge("FAILED", "danger")),
+        el("p", { className: "muted", text: "Không tìm thấy tham số callback từ VNPay." }),
+        el("div", { style: "margin-top:16px" }, backToTripsBtn)
+      );
+      return;
+    }
+
+    try {
+      const res = await apiRequest("GET", `/api/v1/payments/vnpay/return${qs}`, { silentError: true });
+      const ok = res.status === "SUCCESS";
+      setChildren(
+        card,
+        el(
+          "div",
+          { className: "row-between", style: "margin-bottom:12px" },
+          el("h2", { className: "card-title", text: ok ? "Thanh toán VNPay thành công" : "Thanh toán VNPay thất bại" }),
+          badge(res.status, ok ? "success" : "danger")
+        ),
+        el(
+          "div",
+          { className: "summary-box", style: "margin-bottom:14px" },
+          el("div", { className: "row-between" }, el("span", { className: "muted", text: "Mã giao dịch (vnp_TxnRef)" }), el("strong", { text: res.vnp_txn_ref || rawTxnRef })),
+          res.vnp_transaction_no ? el("div", { className: "row-between" }, el("span", { className: "muted", text: "Mã VNPay (vnp_TransactionNo)" }), el("strong", { text: res.vnp_transaction_no })) : null,
+          el("div", { className: "row-between" }, el("span", { className: "muted", text: "Số tiền" }), el("strong", { text: formatVnd(res.amount) })),
+          el("div", { className: "row-between" }, el("span", { className: "muted", text: "Mã phản hồi" }), el("span", { text: `${res.vnp_response_code} / ${res.vnp_transaction_status}` })),
+          el("div", { className: "row-between" }, el("span", { className: "muted", text: "Trạng thái giao dịch" }), badge(res.payment_status))
+        ),
+        el("p", { className: "muted", text: res.message }),
+        el("div", { style: "margin-top:16px" }, backToTripsBtn)
+      );
+    } catch (err) {
+      setChildren(
+        card,
+        el("div", { className: "row-between", style: "margin-bottom:12px" }, el("h2", { className: "card-title", text: "Xác thực VNPay thất bại" }), badge("FAILED", "danger")),
+        el("div", { className: "summary-box", style: "margin-bottom:14px" },
+          el("div", { className: "row-between" }, el("span", { className: "muted", text: "Mã giao dịch (vnp_TxnRef)" }), el("strong", { text: rawTxnRef })),
+          el("div", { className: "muted", style: "margin-top:6px", text: err?.message || "Chữ ký không hợp lệ hoặc không thể xác minh giao dịch." })
+        ),
+        el("div", { style: "margin-top:16px" }, backToTripsBtn)
+      );
+    }
+  }
+
   window.StayGuestViews = {
     renderExploreView,
     renderTripsView,
+    renderVnpayReturnView,
     openPaymentModal,
     openProfileModal,
     openNotificationsDrawer,

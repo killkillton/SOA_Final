@@ -1,11 +1,13 @@
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import FolioItem
 from app.schemas import (
+    CheckOutRequest,
+    CheckoutPreviewResponse,
     FolioItemCreateRequest,
     FolioItemResponse,
     SettleDepositRequest,
@@ -18,6 +20,7 @@ from app.services import (
     add_folio_item,
     checkin_stay,
     checkout_stay,
+    get_checkout_preview,
     get_stay_by_qr,
     get_stay_detail,
     list_folio_items,
@@ -106,10 +109,20 @@ def settle_deposit_endpoint(
     return settle_incidental_deposit(db, stay_id, actor, payload)
 
 
-@router.post("/{stay_id}/check-out", response_model=StayResponse)
-def checkout_stay_endpoint(
+@router.get("/{stay_id}/checkout-preview", response_model=CheckoutPreviewResponse)
+def checkout_preview_endpoint(
     stay_id: uuid.UUID,
     actor: AuthUser = Depends(staff_dep),
     db: Session = Depends(get_db),
+) -> CheckoutPreviewResponse:
+    return get_checkout_preview(db, stay_id, actor)
+
+
+@router.post("/{stay_id}/check-out", response_model=StayResponse)
+def checkout_stay_endpoint(
+    stay_id: uuid.UUID,
+    payload: CheckOutRequest | None = Body(default=None),
+    actor: AuthUser = Depends(staff_dep),
+    db: Session = Depends(get_db),
 ) -> StayResponse:
-    return checkout_stay(db, stay_id, actor)
+    return checkout_stay(db, stay_id, actor, payload=payload)

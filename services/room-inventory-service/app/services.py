@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.clients import bind_partner_hotel
 from app.config import settings
 from app.models import (
     CustomerSegment,
@@ -56,6 +57,14 @@ ALLOWED_ROOM_TRANSITIONS: dict[PhysicalRoomStatus, set[PhysicalRoomStatus]] = {
     PhysicalRoomStatus.MAINTENANCE: {PhysicalRoomStatus.AVAILABLE, PhysicalRoomStatus.CLEANING},
 }
 
+DEFAULT_LATE_CHECKOUT_POLICY: dict = {
+    "tiers": [
+        {"from": "12:00", "to": "15:00", "rate": 0.30},
+        {"from": "15:00", "to": "18:00", "rate": 0.50},
+        {"from": "18:00", "to": "24:00", "rate": 1.00},
+    ]
+}
+
 
 def iter_nights(check_in: date, check_out: date) -> list[date]:
     if check_out <= check_in:
@@ -84,6 +93,7 @@ def compute_price_breakdown(
     rooms_count: int,
     num_adults: int,
     num_children: int,
+    vat_rate: Decimal | None = None,
 ) -> PriceBreakdown:
     nights = len(calendar_rows)
     nightly_sum = sum(_nightly_rate(room_type, rate_plan, row) for row in calendar_rows)
@@ -93,8 +103,9 @@ def compute_price_breakdown(
     ) * nights
     room_subtotal = nightly_sum * rooms_count + extra_guest_total
 
+    effective_vat_rate = vat_rate if vat_rate is not None else settings.vat_rate
     service_charge = round_vnd(Decimal(room_subtotal) * settings.service_charge_rate)
-    vat_amount = round_vnd(Decimal(room_subtotal + service_charge) * settings.vat_rate)
+    vat_amount = round_vnd(Decimal(room_subtotal + service_charge) * effective_vat_rate)
     total_amount = room_subtotal + service_charge + vat_amount
     return PriceBreakdown(
         nights=nights,
@@ -151,13 +162,23 @@ def create_hotel(db: Session, actor: AuthUser, payload: HotelCreateRequest) -> H
         star_rating=payload.star_rating,
         check_in_time=payload.check_in_time,
         check_out_time=payload.check_out_time,
+        vat_rate=payload.vat_rate,
         status=HotelStatus.PENDING,
     )
     db.add(hotel)
     db.commit()
     db.refresh(hotel)
     invalidate_city_hotels_cache(hotel.city)
+    bind_partner_hotel(partner_user_id, hotel.hotel_id)
     return hotel
+
+
+def list_hotels_by_partner_internal(db: Session, partner_user_id: uuid.UUID) -> list[Hotel]:
+    return list(
+        db.scalars(
+            select(Hotel).where(Hotel.partner_user_id == partner_user_id).order_by(Hotel.name)
+        )
+    )
 
 
 def list_public_hotels(db: Session, city: str | None) -> list[Hotel]:
@@ -340,6 +361,13 @@ def internal_update_physical_room_status(
     room = db.scalar(select(PhysicalRoom).where(PhysicalRoom.physical_room_id == physical_room_id))
     if room is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical room not found")
+    if payload.expected_hotel_id is not None:
+        _, hotel = _get_room_type_and_hotel(db, room.room_type_id)
+        if hotel.hotel_id != payload.expected_hotel_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Physical room does not belong to this hotel",
+            )
     return _transition_physical_room_status(db, room, payload.status)
 
 
@@ -458,13 +486,18 @@ def list_calendar_range(
     room_type_id: uuid.UUID,
     start_date: date,
     end_date: date,
+    actor: AuthUser | None = None,
 ) -> list[RoomInventoryCalendar]:
     if start_date > end_date:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="start_date must not be after end_date",
         )
-    _get_room_type_and_hotel(db, room_type_id)
+    _, hotel = _get_room_type_and_hotel(db, room_type_id)
+    if hotel.status != HotelStatus.ACTIVE:
+        if actor is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hotel is not active")
+        ensure_hotel_staff_or_owner_or_admin(hotel, actor)
     return list(
         db.scalars(
             select(RoomInventoryCalendar)
@@ -503,6 +536,7 @@ def _get_active_hotels_in_city(db: Session, city: str) -> list[dict]:
             "star_rating": h.star_rating,
             "check_in_time": h.check_in_time.isoformat(),
             "check_out_time": h.check_out_time.isoformat(),
+            "vat_rate": str(h.vat_rate) if h.vat_rate is not None else None,
         }
         for h in hotels
     ]
@@ -559,6 +593,10 @@ def search_available_rooms(
     for rp in rate_plans:
         rp_by_rt.setdefault(rp.room_type_id, []).append(rp)
 
+    hotel_vat_by_id: dict[uuid.UUID, Decimal | None] = {
+        uuid.UUID(h["hotel_id"]): (Decimal(h["vat_rate"]) if h.get("vat_rate") is not None else None)
+        for h in hotel_dicts
+    }
     results_by_hotel: dict[uuid.UUID, list[RoomTypeSearchResult]] = {}
     for rt in room_types:
         rt_cal = cal_by_rt.get(rt.room_type_id, [])
@@ -572,7 +610,15 @@ def search_available_rooms(
         for rp in rp_by_rt.get(rt.room_type_id, []):
             if not _is_rate_plan_eligible(rp.target_segment, user):
                 continue
-            price = compute_price_breakdown(rt, rp, rt_cal, rooms_count, num_adults, num_children)
+            price = compute_price_breakdown(
+                rt,
+                rp,
+                rt_cal,
+                rooms_count,
+                num_adults,
+                num_children,
+                vat_rate=hotel_vat_by_id.get(rt.hotel_id),
+            )
             eligible_quotes.append(
                 RatePlanQuote(
                     rate_plan_id=rp.rate_plan_id,
@@ -664,19 +710,25 @@ def calculate_internal_quote(db: Session, payload: InternalQuoteRequest) -> Inte
         payload.rooms_count,
         payload.num_adults,
         payload.num_children,
+        vat_rate=hotel.vat_rate,
     )
     nightly_prices = [
         {"date": row.date.isoformat(), "price": _nightly_rate(room_type, rate_plan, row)} for row in cal_rows
     ]
     unit_price_snapshot = round_vnd(Decimal(sum(p["price"] for p in nightly_prices)) / Decimal(len(nightly_prices)))
+    effective_vat_rate = hotel.vat_rate if hotel.vat_rate is not None else settings.vat_rate
     policy_snapshot_json = {
         "rate_plan_name": rate_plan.name,
         "target_segment": rate_plan.target_segment.value if rate_plan.target_segment else None,
         "is_refundable": rate_plan.is_refundable,
         "free_cancel_hours": rate_plan.free_cancel_hours,
+        "cancellation_penalty_rate": str(rate_plan.cancellation_penalty_rate),
         "extra_adult_fee": rate_plan.extra_adult_fee,
         "extra_child_fee": rate_plan.extra_child_fee,
-        "late_checkout_policy_json": rate_plan.late_checkout_policy_json,
+        "check_in_time": hotel.check_in_time.strftime("%H:%M") if hotel.check_in_time else "14:00",
+        "check_out_time": hotel.check_out_time.strftime("%H:%M") if hotel.check_out_time else "12:00",
+        "late_checkout_policy_json": rate_plan.late_checkout_policy_json or DEFAULT_LATE_CHECKOUT_POLICY,
+        "vat_rate": str(effective_vat_rate),
         "nightly_prices": nightly_prices,
     }
     return InternalQuoteResponse(
@@ -775,8 +827,16 @@ def _release_hold_inventory(
     db: Session,
     hold: InventoryHold,
     target_status: InventoryHoldStatus,
+    from_date: date | None = None,
 ) -> InventoryHold:
-    nights = iter_nights(hold.check_in_date, hold.check_out_date)
+    start_date = max(hold.check_in_date, from_date) if from_date is not None else hold.check_in_date
+    if start_date >= hold.check_out_date:
+        hold.status = target_status
+        db.commit()
+        db.refresh(hold)
+        return hold
+
+    nights = iter_nights(start_date, hold.check_out_date)
     lock_token = str(uuid.uuid4())
     lock_keys = acquire_room_locks(hold.room_type_id, nights, lock_token)
     try:
@@ -815,13 +875,17 @@ def _release_hold_inventory(
         release_room_locks(lock_keys, lock_token)
 
 
-def release_inventory_hold(db: Session, hold_id: uuid.UUID) -> InventoryHold:
+def release_inventory_hold(
+    db: Session,
+    hold_id: uuid.UUID,
+    from_date: date | None = None,
+) -> InventoryHold:
     hold = db.scalar(select(InventoryHold).where(InventoryHold.hold_id == hold_id))
     if hold is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inventory hold not found")
     if hold.status in (InventoryHoldStatus.RELEASED, InventoryHoldStatus.EXPIRED):
         return hold
-    return _release_hold_inventory(db, hold, InventoryHoldStatus.RELEASED)
+    return _release_hold_inventory(db, hold, InventoryHoldStatus.RELEASED, from_date=from_date)
 
 
 def expire_inventory_hold(db: Session, hold_id: uuid.UUID) -> InventoryHold:

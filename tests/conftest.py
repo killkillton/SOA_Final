@@ -103,6 +103,16 @@ class FakeRedis:
             self._expires[key] = time.monotonic() + float(seconds)
             return True
 
+    def ttl(self, key: str) -> int:
+        with self._lock:
+            self._purge(key)
+            if key not in self._store:
+                return -2
+            exp = self._expires.get(key)
+            if exp is None:
+                return -1
+            return max(0, int(exp - time.monotonic()))
+
     def eval(self, _script: str, numkeys: int, *keys_and_args: str) -> int:
         if numkeys != 1 or len(keys_and_args) < 2:
             return 0

@@ -76,13 +76,13 @@
     if (["ACTIVE", "CONFIRMED", "PAID", "COMPLETED", "CHECKED_OUT", "ISSUED", "SENT", "SETTLED", "AVAILABLE"].includes(s)) {
       return "success";
     }
-    if (["PENDING", "PENDING_PAYMENT", "PARTIALLY_PAID", "WAITING", "REGISTERED", "CLEANING", "HELD"].includes(s)) {
+    if (["PENDING", "PENDING_PAYMENT", "PARTIALLY_PAID", "WAITING", "REGISTERED", "CLEANING", "HELD", "PROCESSING"].includes(s)) {
       return "warning";
     }
-    if (["CHECKED_IN", "OCCUPIED", "REFUNDED", "DEDUCTED"].includes(s)) {
+    if (["CHECKED_IN", "OCCUPIED", "REFUNDED", "DEDUCTED", "OTA", "APPROVED"].includes(s)) {
       return "info";
     }
-    if (["CANCELLED", "EXPIRED", "SUSPENDED", "FAILED", "MAINTENANCE", "NO_SHOW", "OVERPAID_CONFLICT"].includes(s)) {
+    if (["CANCELLED", "EXPIRED", "SUSPENDED", "FAILED", "MAINTENANCE", "NO_SHOW", "OVERPAID_CONFLICT", "VOID", "REJECTED"].includes(s)) {
       return "danger";
     }
     return "neutral";
