@@ -579,6 +579,17 @@
     ["Manual Complete", "Xác nhận hoàn thủ công"],
     ["Student Verification Requests", "Yêu cầu xác minh sinh viên"],
     ["SUCCESS", "THÀNH CÔNG"],
+    ["Explore", "Khám phá"],
+    ["Register", "Đăng ký"],
+    ["Create Account", "Tạo tài khoản"],
+    ["Bookings", "Đặt phòng"],
+    ["Stay Dates", "Ngày lưu trú"],
+    ["Paid / Total", "Đã trả / Tổng"],
+    ["Latest Update", "Cập nhật gần nhất"],
+    ["No bookings match this filter.", "Không có đặt phòng nào phù hợp bộ lọc."],
+    ["e.g. Nguyễn Văn A", "Ví dụ: Nguyễn Văn A"],
+    ["Please enter your full name.", "Vui lòng nhập họ tên đầy đủ."],
+    ["Phone Number", "Số điện thoại"],
   ];
 
   const enToVi = new Map(pairs);
@@ -658,6 +669,7 @@
   }
 
   function translateTextNode(node) {
+    if (node.parentElement && node.parentElement.closest("pre, code, script, style")) return;
     let state = textStates.get(node);
     if (!state || node.nodeValue !== state.translated) {
       state = { original: node.nodeValue, translated: node.nodeValue };
@@ -692,7 +704,10 @@
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_NODE) return;
-    if (node.nodeType === Node.ELEMENT_NODE) translateAttributes(node);
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (["PRE", "CODE", "SCRIPT", "STYLE"].includes(node.tagName)) return;
+      translateAttributes(node);
+    }
     node.childNodes.forEach(translateNode);
   }
 

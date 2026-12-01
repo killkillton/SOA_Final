@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     vat_rate: Decimal = Decimal("0.10")
     otp_ttl_seconds: int = 180
     otp_max_attempts: int = 5
-    require_payment_otp: bool = True
+    require_payment_otp: bool = False
     gateway_mode: str = "mock"
     vnp_tmn_code: str = ""
     vnp_hash_secret: str = ""

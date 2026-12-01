@@ -79,40 +79,22 @@
       depositField.hidden = stageSelect.value !== "DEPOSIT";
     });
 
-    const paymentOtpInput = el("input", { type: "text", maxLength: 6, placeholder: "Mã OTP 6 số" });
-    const reqPayOtpBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Gửi OTP thanh toán" });
-    const paymentOtpHint = el("span", { className: "muted", text: "Bắt buộc xác thực OTP khi thanh toán trực tuyến." });
-    const paymentOtpField = el(
-      "div",
-      { className: "field", style: "margin-top:10px" },
-      el("label", { text: "Mã OTP thanh toán" }),
-      el("div", { className: "row-gap-sm" }, paymentOtpInput, reqPayOtpBtn),
-      paymentOtpHint
-    );
-    reqPayOtpBtn.onclick = async () => {
-      reqPayOtpBtn.disabled = true;
-      try {
-        const res = await apiRequest("POST", "/api/v1/payments/otp", { body: { booking_id: booking.booking_id } });
-        if (res.dev_otp_code) paymentOtpInput.value = res.dev_otp_code;
-        paymentOtpHint.textContent = `OTP đã gửi (Dev: ${res.dev_otp_code || "kiểm tra email"}, hiệu lực ${res.expires_in_seconds}s).`;
-      } finally {
-        reqPayOtpBtn.disabled = false;
-      }
-    };
-
+    const allowCash = state.user?.role && state.user.role !== "CUSTOMER";
     const gatewaySelect = el(
       "select",
       { className: "payment-gateway-state", "aria-hidden": "true", tabindex: "-1" },
       el("option", { value: "VNPAY", text: "VNPay" }),
       el("option", { value: "MOMO", text: "MoMo" }),
-      el("option", { value: "CASH", text: "Tiền mặt tại khách sạn" })
+      allowCash ? el("option", { value: "CASH", text: "Tiền mặt tại khách sạn" }) : null
     );
     const stepContainer = el("div");
     const initBtn = el("button", { type: "button", className: "btn btn-primary payment-submit", text: "Thanh toán qua VNPay" });
     const gatewayMethods = [
       { value: "VNPAY", name: "VNPay", mark: "VNPAY", description: "Thẻ ATM nội địa, tài khoản ngân hàng hoặc quét QR", className: "vnpay" },
       { value: "MOMO", name: "MoMo", mark: "M", description: "Thanh toán bằng ví MoMo hoặc ứng dụng ngân hàng", className: "momo" },
-      { value: "CASH", name: "Tiền mặt", mark: "₫", description: "Thanh toán tại quầy lễ tân của khách sạn", className: "cash" },
+      ...(allowCash
+        ? [{ value: "CASH", name: "Tiền mặt", mark: "₫", description: "Thanh toán tại quầy lễ tân của khách sạn", className: "cash" }]
+        : []),
     ];
     const paymentMethods = el("div", {
       className: "payment-method-list",
@@ -140,7 +122,6 @@
         if (!radio.checked) return;
         gatewaySelect.value = method.value;
         methodCards.forEach((item) => item.classList.toggle("selected", item === card));
-        paymentOtpField.hidden = method.value === "CASH";
         initBtn.textContent = method.value === "CASH" ? "Xác nhận thanh toán tại khách sạn" : `Thanh toán qua ${method.name}`;
       });
       return card;
@@ -158,19 +139,6 @@
         if (stageSelect.value === "DEPOSIT") {
           payload.amount = Number(depositAmountInput.value);
         }
-        if (gatewaySelect.value !== "CASH") {
-          if (!paymentOtpInput.value.trim()) {
-            const otpRes = await apiRequest("POST", "/api/v1/payments/otp", { body: { booking_id: booking.booking_id } });
-            if (otpRes.dev_otp_code) {
-              paymentOtpInput.value = otpRes.dev_otp_code;
-              paymentOtpHint.textContent = `OTP đã tạo tự động (Dev: ${otpRes.dev_otp_code}).`;
-            } else {
-              showToast("Vui lòng nhập mã OTP thanh toán đã gửi qua email.", "info");
-              return;
-            }
-          }
-          payload.otp_code = paymentOtpInput.value.trim();
-        }
 
         if (gatewaySelect.value === "VNPAY") {
           const vnpRes = await apiRequest("POST", "/api/v1/payments/vnpay/create-payment-url", {
@@ -179,7 +147,6 @@
               booking_id: booking.booking_id,
               payment_stage: stageSelect.value,
               amount: stageSelect.value === "DEPOSIT" ? Number(depositAmountInput.value) : remaining,
-              otp_code: payload.otp_code,
             },
           });
           showToast("Đang chuyển hướng sang cổng thanh toán VNPay Sandbox...", "info");
@@ -268,7 +235,6 @@
             el("div", { className: "field" }, el("label", { text: "Hình thức thanh toán" }), stageSelect),
             depositField
           ),
-          paymentOtpField,
           el("p", { className: "payment-note", text: "Mức giá đã bao gồm tiền phòng, phí dịch vụ và VAT." })
         ),
         el(
@@ -971,7 +937,9 @@
     );
   }
 
-  async function openBookingDetailsModal(booking) {
+  async function openBookingDetailsModal(booking, hotelMap = {}) {
+    const hotel = hotelMap[booking.hotel_id];
+    const hotelLabel = hotel ? `${hotel.name} (${hotel.city})` : null;
     const body = el("div", {}, el("p", { className: "muted", text: "Loading payments and VAT details..." }));
     openModal(`Booking Details — ${booking.booking_code}`, body, { wide: true });
 
@@ -1028,6 +996,7 @@
         "div",
         { className: "summary-box", style: "margin-bottom:14px" },
         el("div", { className: "row-between" }, el("strong", { text: `${booking.primary_guest_name} (${booking.primary_guest_phone})` }), badge(booking.status)),
+        hotelLabel ? el("div", { style: "margin-top:4px;font-weight:600", text: hotelLabel }) : null,
         el("div", { className: "muted", text: `Stay: ${booking.check_in_date} -> ${booking.check_out_date} | Subtotal: ${formatVnd(booking.room_subtotal)} | Service: ${formatVnd(booking.service_charge)} | VAT: ${formatVnd(booking.vat_amount)}` })
       ),
       el("h4", { text: "Payments", style: "margin:10px 0 6px" }),
@@ -1083,8 +1052,16 @@
     container.append(filterBar, listWrap);
 
     let bookings = [];
+    const hotelMap = {};
     try {
-      bookings = await apiRequest("GET", "/api/v1/bookings/me");
+      const [fetchedBookings, publicHotels] = await Promise.all([
+        apiRequest("GET", "/api/v1/bookings/me"),
+        apiRequest("GET", "/api/v1/hotels", { silentError: true }).catch(() => []),
+      ]);
+      bookings = fetchedBookings;
+      publicHotels.forEach((h) => {
+        hotelMap[h.hotel_id] = h;
+      });
     } catch (_) {
       listWrap.appendChild(el("div", { className: "empty-state", text: "Unable to load bookings." }));
       return;
@@ -1139,6 +1116,9 @@
           const canPay = ["PENDING_PAYMENT", "PARTIALLY_PAID", "CONFIRMED"].includes(b.status) && b.paid_amount < b.total_amount;
           const canModify = ["PENDING_PAYMENT", "PARTIALLY_PAID", "CONFIRMED"].includes(b.status);
           const canCancel = ["PENDING_PAYMENT", "PARTIALLY_PAID", "CONFIRMED"].includes(b.status);
+          const hotel = hotelMap[b.hotel_id];
+          const hotelLabel = hotel ? `${hotel.name} · ${hotel.city}` : null;
+          const totalRooms = (b.items || []).reduce((acc, item) => acc + Number(item.rooms_count || 0), 0);
 
           return el(
             "div",
@@ -1149,13 +1129,14 @@
               el("div", { className: "row-gap-sm" }, el("strong", { style: "font-size:1.05rem", text: b.booking_code }), badge(b.status), badge(b.source, "neutral")),
               el("strong", { className: "price-strong", text: formatVnd(b.total_amount) })
             ),
+            hotelLabel ? el("div", { style: "margin-bottom:6px;font-weight:600", text: hotelLabel }) : null,
             el(
               "div",
               { className: "grid-2" },
               el(
                 "div",
                 {},
-                el("div", { className: "muted", text: `Dates: ${b.check_in_date} -> ${b.check_out_date}` }),
+                el("div", { className: "muted", text: `Dates: ${b.check_in_date} -> ${b.check_out_date}${totalRooms ? ` (${totalRooms} room${totalRooms > 1 ? "s" : ""})` : ""}` }),
                 el("div", { className: "muted", text: `Guest: ${b.primary_guest_name} (${b.primary_guest_phone})` })
               ),
               el(
@@ -1173,7 +1154,7 @@
                     type: "button",
                     className: "btn btn-primary btn-sm",
                     text: b.paid_amount > 0 ? "Pay Remaining Balance" : "Pay Now",
-                    onClick: () => openPaymentModal(b, () => renderTripsView(root)),
+                    onClick: () => openPaymentModal(b, () => renderTripsView(root), { hotelName: hotel ? hotel.name : undefined, roomsCount: totalRooms || undefined }),
                   })
                 : null,
               canModify
@@ -1194,7 +1175,7 @@
                 type: "button",
                 className: "btn btn-secondary btn-sm",
                 text: "Details & History",
-                onClick: () => openBookingDetailsModal(b),
+                onClick: () => openBookingDetailsModal(b, hotelMap),
               }),
               canCancel
                 ? el("button", {

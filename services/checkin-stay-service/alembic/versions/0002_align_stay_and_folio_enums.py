@@ -45,9 +45,12 @@ def upgrade() -> None:
         USING (
             CASE item_type::text
                 WHEN 'SERVICE_FEE' THEN 'SERVICE_CHARGE'
+                WHEN 'SERVICE' THEN 'EXTRA_CHARGE'
                 WHEN 'MINIBAR' THEN 'EXTRA_CHARGE'
                 WHEN 'LAUNDRY' THEN 'EXTRA_CHARGE'
                 WHEN 'DAMAGE' THEN 'EXTRA_CHARGE'
+                WHEN 'DAMAGE_FEE' THEN 'EXTRA_CHARGE'
+                WHEN 'LATE_CHECKOUT_FEE' THEN 'LATE_CHECKOUT'
                 ELSE item_type::text
             END
         )::folio_item_type_new

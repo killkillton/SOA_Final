@@ -470,24 +470,26 @@ def seed_demo() -> None:
                 ],
             },
         )
-        pay_otp = api_call(
-            client,
-            "POST",
-            "/api/v1/payments/otp",
-            token=CUSTOMER_TOKEN,
-            json_body={"booking_id": booking["booking_id"]},
-        )
+        pay_body = {
+            "booking_id": booking["booking_id"],
+            "payment_stage": "FULL",
+            "gateway": "VNPAY",
+        }
+        if os.getenv("REQUIRE_PAYMENT_OTP", "false").lower() == "true":
+            pay_otp = api_call(
+                client,
+                "POST",
+                "/api/v1/payments/otp",
+                token=CUSTOMER_TOKEN,
+                json_body={"booking_id": booking["booking_id"]},
+            )
+            pay_body["otp_code"] = pay_otp["dev_otp_code"]
         pay = api_call(
             client,
             "POST",
             "/api/v1/payments/init",
             token=CUSTOMER_TOKEN,
-            json_body={
-                "booking_id": booking["booking_id"],
-                "payment_stage": "FULL",
-                "gateway": "VNPAY",
-                "otp_code": pay_otp["dev_otp_code"],
-            },
+            json_body=pay_body,
         )
         mock_txn_id = f"{pay['gateway']}-{uuid.UUID(pay['payment_id']).hex[:10]}"
         api_call(

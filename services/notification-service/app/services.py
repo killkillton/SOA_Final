@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -9,15 +10,25 @@ from app.mailer import send_email
 from app.models import NotificationLog, NotificationStatus
 from app.schemas import SendNotificationRequest
 
+logger = logging.getLogger("notification-service")
+
 
 def process_email_message(db: Session, payload: SendNotificationRequest) -> NotificationLog:
     sent = False
-    for _ in range(max(1, settings.max_retries)):
+    attempts = max(1, settings.max_retries)
+    for attempt in range(attempts):
         try:
             send_email(payload.recipient_email, payload.subject, payload.body)
             sent = True
             break
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Email delivery attempt %d/%d failed for %s: %s",
+                attempt + 1,
+                attempts,
+                payload.recipient_email,
+                exc,
+            )
             continue
 
     log = NotificationLog(

@@ -147,6 +147,13 @@ services:
       AUTH_SERVICE_URL: http://auth-user-service:8001
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
       ENABLE_MQ_CONSUMER: "true"
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_PLUS_ALIAS_EMAIL: ${SMTP_PLUS_ALIAS_EMAIL:-}
+      SMTP_ALIAS_DOMAINS: ${SMTP_ALIAS_DOMAINS:-hotel.vn,university.edu.vn,local,example.com}
     ports:
       - "${NOTIFICATION_SERVICE_PORT:-8006}:8006"
     healthcheck:
@@ -222,7 +229,7 @@ services:
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
       VAT_RATE: ${VAT_RATE:-0.10}
-      REQUIRE_PAYMENT_OTP: ${REQUIRE_PAYMENT_OTP:-true}
+      REQUIRE_PAYMENT_OTP: ${REQUIRE_PAYMENT_OTP:-false}
       VNP_TMN_CODE: ${VNP_TMN_CODE:-}
       VNP_HASH_SECRET: ${VNP_HASH_SECRET:-}
       VNP_URL: ${VNP_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}

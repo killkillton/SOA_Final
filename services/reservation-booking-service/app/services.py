@@ -406,13 +406,20 @@ def create_walkin_booking(
     return _build_booking_response(db, booking)
 
 
-def list_my_bookings(db: Session, actor: AuthUser) -> list[BookingResponse]:
+def list_my_bookings(
+    db: Session,
+    actor: AuthUser,
+    hotel_id: uuid.UUID | None = None,
+) -> list[BookingResponse]:
     stmt = select(Booking)
     if actor.role == "ADMIN":
-        pass
+        if hotel_id is not None:
+            stmt = stmt.where(Booking.hotel_id == hotel_id)
     elif actor.role == "HOTEL_STAFF":
         if actor.hotel_id is None:
             return []
+        if hotel_id is not None and hotel_id != actor.hotel_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
         stmt = stmt.where(Booking.hotel_id == actor.hotel_id)
     elif actor.role == "HOTEL_PARTNER":
         owned_ids: set[uuid.UUID] = set()
@@ -423,9 +430,14 @@ def list_my_bookings(db: Session, actor: AuthUser) -> list[BookingResponse]:
                 owned_ids.add(uuid.UUID(str(h["hotel_id"])))
             except (KeyError, ValueError):
                 continue
-        if not owned_ids:
+        if hotel_id is not None:
+            if hotel_id not in owned_ids:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
+            stmt = stmt.where(Booking.hotel_id == hotel_id)
+        elif not owned_ids:
             return []
-        stmt = stmt.where(Booking.hotel_id.in_(owned_ids))
+        else:
+            stmt = stmt.where(Booking.hotel_id.in_(owned_ids))
     else:
         stmt = stmt.where(Booking.customer_id == actor.user_id)
 

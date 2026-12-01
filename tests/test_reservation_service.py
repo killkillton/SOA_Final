@@ -382,3 +382,15 @@ def test_modify_price_diff_and_noshow_partial_release_and_auto_cutoff(load_servi
         assert any(from_dt == checkin + timedelta(days=1) for _, from_dt in mocks["released_holds"])
         assert any(bid_str == ns_id and r == "NO_SHOW" for bid_str, r in mocks["invalidated_stays"])
         assert any(str(c["booking_id"]) == ns_id and c["retained_penalty_amount"] == 1_500_000 for c in mocks["cancel_settlements"])
+
+        # Partner with hotel_id=None can fetch hotel-scoped bookings (including NO_SHOW/CANCELLED) and gets 403 for unowned hotels.
+        svc.set_actor(role="HOTEL_PARTNER", hotel_id=None)
+        monkeypatch.setattr(
+            svc.services,
+            "list_partner_hotels_internal",
+            lambda _uid: [{"hotel_id": str(hotel_id)}],
+        )
+        partner_list = svc.client.get(f"/api/v1/bookings/me?hotel_id={hotel_id}")
+        assert partner_list.status_code == 200
+        assert "NO_SHOW" in {b["status"] for b in partner_list.json()}
+        assert svc.client.get(f"/api/v1/bookings/me?hotel_id={uuid.uuid4()}").status_code == 403

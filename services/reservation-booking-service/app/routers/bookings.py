@@ -55,10 +55,11 @@ def create_walkin_endpoint(
 
 @router.get("/me", response_model=list[BookingResponse])
 def list_my_bookings_endpoint(
+    hotel_id: uuid.UUID | None = None,
     actor: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[BookingResponse]:
-    return list_my_bookings(db, actor)
+    return list_my_bookings(db, actor, hotel_id)
 
 
 @router.get("/{booking_id}", response_model=BookingResponse)

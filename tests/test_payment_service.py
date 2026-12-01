@@ -92,7 +92,8 @@ def test_payment_otp_webhook_vat_dispute_and_payout_settlement(load_service, mon
         paid_notifications, _ = _setup_payment_mocks(svc, monkeypatch, bookings_map, hotel_id, partner_id)
 
         svc.set_actor(role="CUSTOMER", user_id=customer_id, email="alice@example.com")
-        # Payment OTP is required for online gateways.
+        svc.config.settings.require_payment_otp = True
+        # Payment OTP is required when require_payment_otp is enabled.
         no_otp = svc.client.post(
             "/api/v1/payments/init",
             json={"booking_id": str(booking_1_id), "payment_stage": "FULL", "gateway": "VNPAY"},
@@ -428,6 +429,7 @@ def test_vnpay_sandbox_create_url_return_ipn_and_idempotency(load_service, monke
         monkeypatch.setattr(svc.services, "publish_payment_succeeded", lambda evt: mq_events.append(evt))
 
         # Configure VNPay sandbox credentials on settings.
+        svc.config.settings.require_payment_otp = True
         svc.config.settings.vnp_tmn_code = "DEMOTMN1"
         svc.config.settings.vnp_hash_secret = "SUPERSECRETKEY1234567890"
         svc.config.settings.vnp_url = "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"

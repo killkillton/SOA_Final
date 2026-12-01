@@ -527,11 +527,13 @@
     }
 
     let hotels = [];
-    if (["HOTEL_PARTNER", "ADMIN"].includes(state.user.role)) {
+    if (state.user.role === "HOTEL_STAFF") {
+      selectedHotelId = state.user.hotel_id || "";
+    } else if (["HOTEL_PARTNER", "ADMIN"].includes(state.user.role)) {
       hotels = await apiRequest("GET", "/api/v1/hotels/mine", { silentError: true }).catch(() => []);
-    }
-    if (!selectedHotelId) {
-      selectedHotelId = state.user.hotel_id || (hotels[0] ? hotels[0].hotel_id : "");
+      if (!selectedHotelId || !hotels.some((h) => h.hotel_id === selectedHotelId)) {
+        selectedHotelId = state.user.hotel_id || (hotels[0] ? hotels[0].hotel_id : "");
+      }
     }
 
     const hotelPicker = hotels.length
@@ -575,7 +577,8 @@
       )
     );
 
-    const bookings = await apiRequest("GET", "/api/v1/bookings/me", { silentError: true }).catch(() => []);
+    const bookingsQuery = selectedHotelId ? `?hotel_id=${encodeURIComponent(selectedHotelId)}` : "";
+    const bookings = await apiRequest("GET", `/api/v1/bookings/me${bookingsQuery}`, { silentError: true }).catch(() => []);
     const bookingMap = {};
     bookings.forEach((b) => {
       bookingMap[b.booking_id] = b;

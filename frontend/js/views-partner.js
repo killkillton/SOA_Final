@@ -20,6 +20,7 @@
   };
 
   let partnerTab = "rooms";
+  let partnerBookingFilter = "ALL";
   let selectedHotelId = "";
   let selectedCalendarRtId = "";
 
@@ -528,6 +529,7 @@
       ["rooms", "Rooms & Units"],
       ["rates", "Rate Plans"],
       ["calendar", "Calendar & Allotment"],
+      ["bookings", "Bookings"],
       ["staff", "Front-Desk Staff"],
     ];
 
@@ -757,6 +759,100 @@
                   )
                 )
               : el("div", { className: "empty-state", text: "No calendar days initialized in the next 14 days. Click Update Date Range." })
+          )
+        );
+      } else if (partnerTab === "bookings") {
+        const bookings = await apiRequest(
+          "GET",
+          `/api/v1/bookings/me?hotel_id=${encodeURIComponent(hotel.hotel_id)}`,
+          { silentError: true }
+        ).catch(() => []);
+
+        const filters = [
+          ["ALL", "All"],
+          ["PENDING_PAYMENT", "Pending Payment"],
+          ["CONFIRMED", "Confirmed"],
+          ["COMPLETED", "Completed"],
+          ["CANCELLED", "Cancelled"],
+          ["NO_SHOW", "No-Show"],
+        ];
+        const filterChips = filters.map(([key, label]) =>
+          el("button", {
+            type: "button",
+            className: `chip ${partnerBookingFilter === key ? "active" : ""}`,
+            text: label,
+            onClick: () => {
+              partnerBookingFilter = key;
+              renderSubTab();
+            },
+          })
+        );
+        const shown =
+          partnerBookingFilter === "ALL"
+            ? bookings
+            : bookings.filter((b) => b.status === partnerBookingFilter);
+
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el("h2", { className: "card-title", text: `Property Bookings (${bookings.length})` }),
+              el("div", { className: "chip-row" }, filterChips)
+            ),
+            shown.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el(
+                      "thead",
+                      {},
+                      el(
+                        "tr",
+                        {},
+                        el("th", { text: "Booking" }),
+                        el("th", { text: "Guest" }),
+                        el("th", { text: "Stay Dates" }),
+                        el("th", { text: "Status" }),
+                        el("th", { text: "Paid / Total" }),
+                        el("th", { text: "Latest Update" })
+                      )
+                    ),
+                    el(
+                      "tbody",
+                      {},
+                      shown.map((b) => {
+                        const latestLog = b.logs && b.logs.length ? b.logs[b.logs.length - 1] : null;
+                        return el(
+                          "tr",
+                          {},
+                          el(
+                            "td",
+                            {},
+                            el("strong", { text: b.booking_code }),
+                            el("div", { className: "muted", text: b.source })
+                          ),
+                          el(
+                            "td",
+                            {},
+                            el("div", { text: b.primary_guest_name }),
+                            el("div", { className: "muted", text: b.primary_guest_phone })
+                          ),
+                          el("td", { text: `${b.check_in_date} -> ${b.check_out_date}` }),
+                          el("td", {}, badge(b.status)),
+                          el("td", { text: `${formatVnd(b.paid_amount)} / ${formatVnd(b.total_amount)}` }),
+                          el("td", { className: "muted", text: latestLog?.reason || "-" })
+                        );
+                      })
+                    )
+                  )
+                )
+              : el("div", { className: "empty-state", text: "No bookings match this filter." })
           )
         );
       } else if (partnerTab === "staff") {

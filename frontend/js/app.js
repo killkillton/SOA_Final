@@ -48,9 +48,9 @@
     return "explore";
   }
 
-  async function signInWithToken(token, onSuccess) {
+  async function signInWithToken(token, onSuccess, syncBody = {}) {
     const user = await apiRequest("POST", "/api/v1/auth/sync", {
-      body: {},
+      body: syncBody,
       tokenOverride: token,
     });
     saveSession(token, user);
@@ -66,9 +66,18 @@
   }
 
   function buildAuthPanel(onSuccess, opts = {}) {
+    let authMode = "signin";
+    const modeBar = el("div", { className: "subtabs", style: "margin-bottom:14px" });
+    const modeHost = el("div");
+
     const emailIn = el("input", { type: "email", placeholder: "you@company.vn" });
-    const nameIn = el("input", { type: "text", placeholder: "Full name" });
+    const regEmailIn = el("input", { type: "email", placeholder: "you@company.vn" });
+    const regNameIn = el("input", { type: "text", placeholder: "e.g. Nguyễn Văn A" });
+    const regPhoneIn = el("input", { type: "tel", placeholder: "0901234567" });
+    const regDobIn = el("input", { type: "date" });
+
     const emailSignInBtn = el("button", { type: "submit", className: "btn btn-primary", text: "Sign In with Email" });
+    const registerBtn = el("button", { type: "submit", className: "btn btn-primary", text: "Create Account" });
 
     const tokenIn = el("input", { type: "text", value: state.token, placeholder: "Paste Firebase JWT or dev:<uid>:<email>:<name>" });
     const rawSignInBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Authenticate Token" });
@@ -83,13 +92,12 @@
       }
     };
 
-    const form = el(
+    const signInForm = el(
       "form",
       {
         onSubmit: async (e) => {
           e.preventDefault();
           const email = emailIn.value.trim().toLowerCase();
-          const name = nameIn.value.trim();
           if (!email || !email.includes("@")) {
             showToast("Please enter a valid email address.", "error");
             return;
@@ -97,21 +105,81 @@
           emailSignInBtn.disabled = true;
           try {
             const uid = email.replace(/[^a-z0-9]/g, "-");
-            const syntheticToken = `dev:${uid}:${email}${name ? `:${name}` : ""}`;
+            // Keep Bearer header strictly ASCII; profile fields travel in the JSON body.
+            const syntheticToken = `dev:${uid}:${email}`;
             await signInWithToken(syntheticToken, onSuccess);
           } finally {
             emailSignInBtn.disabled = false;
           }
         },
       },
+      el("div", { className: "field" }, el("label", { text: "Email Address" }), emailIn),
+      el("div", { style: "margin-top:12px" }, emailSignInBtn)
+    );
+
+    const registerForm = el(
+      "form",
+      {
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const email = regEmailIn.value.trim().toLowerCase();
+          const fullName = regNameIn.value.trim();
+          const phone = regPhoneIn.value.trim();
+          const dob = regDobIn.value;
+          if (!email || !email.includes("@")) {
+            showToast("Please enter a valid email address.", "error");
+            return;
+          }
+          if (!fullName) {
+            showToast("Please enter your full name.", "error");
+            return;
+          }
+          registerBtn.disabled = true;
+          try {
+            const uid = email.replace(/[^a-z0-9]/g, "-");
+            const syntheticToken = `dev:${uid}:${email}`;
+            const syncBody = { full_name: fullName };
+            if (phone) syncBody.phone = phone;
+            if (dob) syncBody.date_of_birth = dob;
+            await signInWithToken(syntheticToken, onSuccess, syncBody);
+          } finally {
+            registerBtn.disabled = false;
+          }
+        },
+      },
       el(
         "div",
         { className: "form-grid" },
-        el("div", { className: "field" }, el("label", { text: "Email Address" }), emailIn),
-        el("div", { className: "field" }, el("label", { text: "Full Name" }), nameIn)
+        el("div", { className: "field" }, el("label", { text: "Email Address" }), regEmailIn),
+        el("div", { className: "field" }, el("label", { text: "Full Name" }), regNameIn),
+        el("div", { className: "field" }, el("label", { text: "Phone Number" }), regPhoneIn),
+        el("div", { className: "field" }, el("label", { text: "Date of Birth" }), regDobIn)
       ),
-      el("div", { style: "margin-top:12px" }, emailSignInBtn)
+      el("div", { style: "margin-top:12px" }, registerBtn)
     );
+
+    function renderMode() {
+      setChildren(
+        modeBar,
+        [
+          ["signin", "Sign In"],
+          ["register", "Register"],
+        ].map(([id, label]) =>
+          el("button", {
+            type: "button",
+            className: `subtab ${authMode === id ? "active" : ""}`,
+            text: label,
+            onClick: () => {
+              authMode = id;
+              renderMode();
+            },
+          })
+        )
+      );
+      setChildren(modeHost, authMode === "signin" ? signInForm : registerForm);
+    }
+
+    renderMode();
 
     const demoGrid = el(
       "div",
@@ -160,7 +228,8 @@
     return el(
       "div",
       {},
-      form,
+      modeBar,
+      modeHost,
       el(
         "div",
         { style: "margin-top:18px;border-top:1px solid var(--border);padding-top:14px" },
@@ -318,20 +387,34 @@
 
   function visibleNavRoutes() {
     const role = state.user?.role;
-    const routes = [
-      ["explore", "Khám phá"],
-      ["trips", "Chuyến đi"],
-    ];
-    if (role === "HOTEL_PARTNER" || role === "ADMIN") {
-      routes.push(["partner", "Đối tác"]);
-    }
-    if (role === "HOTEL_STAFF" || role === "HOTEL_PARTNER" || role === "ADMIN") {
-      routes.push(["staff", "Lễ tân"]);
-    }
     if (role === "ADMIN") {
-      routes.push(["admin", "Quản trị"]);
+      return [
+        ["admin", "Admin"],
+        ["partner", "Partner Portal"],
+        ["staff", "Front Desk"],
+        ["explore", "Explore"],
+      ];
     }
-    return routes;
+    if (role === "HOTEL_PARTNER") {
+      return [
+        ["partner", "Partner Portal"],
+        ["staff", "Front Desk"],
+        ["explore", "Explore"],
+      ];
+    }
+    if (role === "HOTEL_STAFF") {
+      return [
+        ["staff", "Front Desk"],
+        ["explore", "Explore"],
+      ];
+    }
+    if (role === "CUSTOMER") {
+      return [
+        ["explore", "Explore"],
+        ["trips", "My Trips"],
+      ];
+    }
+    return [["explore", "Explore"]];
   }
 
   function renderChrome() {
@@ -368,7 +451,7 @@
           el("button", {
             type: "button",
             className: "btn btn-primary btn-sm",
-            text: "Đăng nhập",
+            text: "Sign In",
             onClick: () => navigate("login"),
           })
         );
