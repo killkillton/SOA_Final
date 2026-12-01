@@ -14,6 +14,7 @@
     closeModal,
   } = window.StayApp;
 
+  const DEMO_PASSWORD = "DemoPassword123!";
   const DEMO_ACCOUNTS = [
     {
       label: "Customer",
@@ -70,13 +71,36 @@
     const modeBar = el("div", { className: "subtabs", style: "margin-bottom:14px" });
     const modeHost = el("div");
 
-    const emailIn = el("input", { type: "email", placeholder: "you@company.vn" });
-    const regEmailIn = el("input", { type: "email", placeholder: "you@company.vn" });
-    const regNameIn = el("input", { type: "text", placeholder: "e.g. Nguyễn Văn A" });
-    const regPhoneIn = el("input", { type: "tel", placeholder: "0901234567" });
+    const emailIn = el("input", { type: "email", autocomplete: "email", placeholder: "you@company.vn" });
+    const passwordIn = el("input", { type: "password", autocomplete: "current-password", placeholder: "Enter your password" });
+    const regEmailIn = el("input", { type: "email", autocomplete: "email", placeholder: "you@company.vn" });
+    const regPasswordIn = el("input", { type: "password", autocomplete: "new-password", placeholder: "At least 6 characters" });
+    const regNameIn = el("input", { type: "text", autocomplete: "name", placeholder: "e.g. Nguyễn Văn A" });
+    const regPhoneIn = el("input", { type: "tel", autocomplete: "tel", placeholder: "0901234567" });
     const regDobIn = el("input", { type: "date" });
 
     const emailSignInBtn = el("button", { type: "submit", className: "btn btn-primary", text: "Sign In with Email" });
+    const forgotBtn = el("button", {
+      type: "button",
+      className: "link-btn",
+      text: "Forgot password?",
+      onClick: async () => {
+        const email = emailIn.value.trim().toLowerCase();
+        if (!email || !email.includes("@")) {
+          showToast("Please enter a valid email address.", "error");
+          return;
+        }
+        forgotBtn.disabled = true;
+        try {
+          await window.StayFirebaseAuth.sendPasswordReset(email);
+          showToast("Password reset email sent. Check your inbox.", "success");
+        } catch (err) {
+          showToast(err.message || "Could not send reset email.", "error");
+        } finally {
+          forgotBtn.disabled = false;
+        }
+      },
+    });
     const registerBtn = el("button", { type: "submit", className: "btn btn-primary", text: "Create Account" });
 
     const tokenIn = el("input", { type: "text", value: state.token, placeholder: "Paste Firebase JWT or dev:<uid>:<email>:<name>" });
@@ -98,23 +122,37 @@
         onSubmit: async (e) => {
           e.preventDefault();
           const email = emailIn.value.trim().toLowerCase();
+          const password = passwordIn.value;
           if (!email || !email.includes("@")) {
             showToast("Please enter a valid email address.", "error");
             return;
           }
+          if (!password) {
+            showToast("Please enter your password.", "error");
+            return;
+          }
+          if (!window.StayFirebaseAuth?.isReady()) {
+            showToast("Firebase Auth SDK failed to load. Check your network connection.", "error");
+            return;
+          }
           emailSignInBtn.disabled = true;
           try {
-            const uid = email.replace(/[^a-z0-9]/g, "-");
-            // Keep Bearer header strictly ASCII; profile fields travel in the JSON body.
-            const syntheticToken = `dev:${uid}:${email}`;
-            await signInWithToken(syntheticToken, onSuccess);
+            const { idToken } = await window.StayFirebaseAuth.signInWithEmail(email, password);
+            await signInWithToken(idToken, onSuccess);
+          } catch (err) {
+            if (!err?.status) showToast(err.message || "Sign in failed.", "error");
           } finally {
             emailSignInBtn.disabled = false;
           }
         },
       },
-      el("div", { className: "field" }, el("label", { text: "Email Address" }), emailIn),
-      el("div", { style: "margin-top:12px" }, emailSignInBtn)
+      el(
+        "div",
+        { className: "form-grid" },
+        el("div", { className: "field" }, el("label", { text: "Email Address" }), emailIn),
+        el("div", { className: "field" }, el("label", { text: "Password" }), passwordIn)
+      ),
+      el("div", { className: "row-between", style: "margin-top:12px" }, emailSignInBtn, forgotBtn)
     );
 
     const registerForm = el(
@@ -123,6 +161,7 @@
         onSubmit: async (e) => {
           e.preventDefault();
           const email = regEmailIn.value.trim().toLowerCase();
+          const password = regPasswordIn.value;
           const fullName = regNameIn.value.trim();
           const phone = regPhoneIn.value.trim();
           const dob = regDobIn.value;
@@ -130,18 +169,27 @@
             showToast("Please enter a valid email address.", "error");
             return;
           }
+          if (!password || password.length < 6) {
+            showToast("Password must be at least 6 characters.", "error");
+            return;
+          }
           if (!fullName) {
             showToast("Please enter your full name.", "error");
             return;
           }
+          if (!window.StayFirebaseAuth?.isReady()) {
+            showToast("Firebase Auth SDK failed to load. Check your network connection.", "error");
+            return;
+          }
           registerBtn.disabled = true;
           try {
-            const uid = email.replace(/[^a-z0-9]/g, "-");
-            const syntheticToken = `dev:${uid}:${email}`;
+            const { idToken } = await window.StayFirebaseAuth.registerWithEmail(email, password, fullName);
             const syncBody = { full_name: fullName };
             if (phone) syncBody.phone = phone;
             if (dob) syncBody.date_of_birth = dob;
-            await signInWithToken(syntheticToken, onSuccess, syncBody);
+            await signInWithToken(idToken, onSuccess, syncBody);
+          } catch (err) {
+            if (!err?.status) showToast(err.message || "Account creation failed.", "error");
           } finally {
             registerBtn.disabled = false;
           }
@@ -151,6 +199,7 @@
         "div",
         { className: "form-grid" },
         el("div", { className: "field" }, el("label", { text: "Email Address" }), regEmailIn),
+        el("div", { className: "field" }, el("label", { text: "Password" }), regPasswordIn),
         el("div", { className: "field" }, el("label", { text: "Full Name" }), regNameIn),
         el("div", { className: "field" }, el("label", { text: "Phone Number" }), regPhoneIn),
         el("div", { className: "field" }, el("label", { text: "Date of Birth" }), regDobIn)
@@ -184,19 +233,34 @@
     const demoGrid = el(
       "div",
       { className: "grid-2", style: "margin-top:10px" },
-      DEMO_ACCOUNTS.map((acc) =>
-        el(
+      DEMO_ACCOUNTS.map((acc) => {
+        const cardBtn = el(
           "button",
           {
             type: "button",
             className: "auth-demo-card",
-            onClick: () => signInWithToken(acc.token, onSuccess),
+            onClick: async () => {
+              cardBtn.disabled = true;
+              try {
+                if (window.StayFirebaseAuth?.isReady()) {
+                  const { idToken } = await window.StayFirebaseAuth.signInWithEmail(acc.email, DEMO_PASSWORD);
+                  await signInWithToken(idToken, onSuccess);
+                } else {
+                  await signInWithToken(acc.token, onSuccess);
+                }
+              } catch (err) {
+                if (!err?.status) showToast(err.message || "Demo sign-in failed.", "error");
+              } finally {
+                cardBtn.disabled = false;
+              }
+            },
           },
           el("div", { className: "row-between" }, el("strong", { text: acc.label }), badge("Enter", "info")),
           el("div", { className: "muted", style: "font-size:0.78rem", text: acc.email }),
           el("div", { className: "muted", style: "margin-top:2px", text: acc.desc })
-        )
-      )
+        );
+        return cardBtn;
+      })
     );
 
     const advancedDetails = el(
@@ -225,15 +289,39 @@
         )
       : null;
 
+    const googleBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary",
+      style: "width:100%",
+      text: "Continue with Google",
+      onClick: async () => {
+        if (!window.StayFirebaseAuth?.isReady()) {
+          showToast("Firebase Auth SDK failed to load. Check your network connection.", "error");
+          return;
+        }
+        googleBtn.disabled = true;
+        try {
+          const { idToken } = await window.StayFirebaseAuth.signInWithGoogle();
+          await signInWithToken(idToken, onSuccess);
+        } catch (err) {
+          if (!err?.status) showToast(err.message || "Google sign-in failed.", "error");
+        } finally {
+          googleBtn.disabled = false;
+        }
+      },
+    });
+
     return el(
       "div",
       {},
       modeBar,
       modeHost,
+      el("div", { style: "margin-top:12px" }, googleBtn),
       el(
         "div",
         { style: "margin-top:18px;border-top:1px solid var(--border);padding-top:14px" },
         el("strong", { text: "Quick Role Sign-In" }),
+        el("div", { className: "muted", style: "font-size:0.8rem;margin-top:4px", text: "Demo accounts (Firebase Auth)" }),
         demoGrid
       ),
       advancedDetails,
@@ -341,6 +429,7 @@
             style: "color:var(--danger)",
             text: "Sign Out",
             onClick: () => {
+              window.StayFirebaseAuth?.signOut().catch(() => {});
               clearSession();
               closeModal();
               navigate("login");
@@ -559,6 +648,10 @@
 
     if (state.token) {
       try {
+        if (!state.token.startsWith("dev:") && window.StayFirebaseAuth?.isReady()) {
+          const freshToken = await window.StayFirebaseAuth.getFreshToken();
+          if (freshToken) state.token = freshToken;
+        }
         const refreshed = await apiRequest("POST", "/api/v1/auth/sync", { body: {}, silentError: true });
         saveSession(state.token, refreshed);
       } catch (_) {}

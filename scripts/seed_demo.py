@@ -1,3 +1,4 @@
+from pathlib import Path
 import argparse
 from datetime import date, timedelta
 import os
@@ -15,6 +16,11 @@ PG_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
 PG_USER = os.getenv("POSTGRES_USER", "postgres")
 PG_PASS = os.getenv("POSTGRES_PASSWORD", "postgres")
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
+
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+FIREBASE_CREDENTIALS_PATH = os.getenv("FIREBASE_CREDENTIALS_PATH", "").strip()
+FIREBASE_WEB_API_KEY = os.getenv("FIREBASE_WEB_API_KEY", "").strip()
+SEED_DEMO_PASSWORD = os.getenv("SEED_DEMO_PASSWORD", "DemoPassword123!")
 
 AUTH_DB = os.getenv("AUTH_DB_NAME", "auth_db")
 ROOM_DB = os.getenv("ROOM_INVENTORY_DB_NAME", "room_inventory_db")
@@ -39,11 +45,87 @@ DB_TABLES = {
     NOTIF_DB: ["notification_logs"],
 }
 
-ADMIN_TOKEN = "dev:admin-1:admin@hotel.vn:Platform Admin"
-PARTNER_TOKEN = "dev:partner-1:partner@hotel.vn:Saigon Partner"
-STAFF_TOKEN = "dev:staff-1:staff@hotel.vn:Hoang Staff"
-CUSTOMER_TOKEN = "dev:cust-1:customer@hotel.vn:Minh Anh"
-BUSINESS_TOKEN = "dev:cust-biz:business@hotel.vn:Tran Quoc Bao"
+DEMO_USERS = {
+    "admin": {
+        "email": "admin@hotel.vn",
+        "full_name": "Platform Admin",
+        "dev_token": "dev:admin-1:admin@hotel.vn:Platform Admin",
+    },
+    "partner": {
+        "email": "partner@hotel.vn",
+        "full_name": "Saigon Partner",
+        "dev_token": "dev:partner-1:partner@hotel.vn:Saigon Partner",
+    },
+    "staff": {
+        "email": "staff@hotel.vn",
+        "full_name": "Hoang Staff",
+        "dev_token": "dev:staff-1:staff@hotel.vn:Hoang Staff",
+    },
+    "customer": {
+        "email": "customer@hotel.vn",
+        "full_name": "Minh Anh",
+        "dev_token": "dev:cust-1:customer@hotel.vn:Minh Anh",
+    },
+    "business": {
+        "email": "business@hotel.vn",
+        "full_name": "Tran Quoc Bao",
+        "dev_token": "dev:cust-biz:business@hotel.vn:Tran Quoc Bao",
+    },
+}
+
+ADMIN_TOKEN = DEMO_USERS["admin"]["dev_token"]
+PARTNER_TOKEN = DEMO_USERS["partner"]["dev_token"]
+STAFF_TOKEN = DEMO_USERS["staff"]["dev_token"]
+CUSTOMER_TOKEN = DEMO_USERS["customer"]["dev_token"]
+BUSINESS_TOKEN = DEMO_USERS["business"]["dev_token"]
+
+
+def resolve_demo_tokens(client: httpx.Client) -> dict[str, str]:
+    cred_path = Path(FIREBASE_CREDENTIALS_PATH) if FIREBASE_CREDENTIALS_PATH else None
+    if not (cred_path and cred_path.is_file() and FIREBASE_WEB_API_KEY):
+        return {key: info["dev_token"] for key, info in DEMO_USERS.items()}
+
+    import firebase_admin
+    from firebase_admin import auth as firebase_auth
+    from firebase_admin import credentials
+
+    if not firebase_admin._apps:
+        options = {"projectId": FIREBASE_PROJECT_ID} if FIREBASE_PROJECT_ID else None
+        firebase_admin.initialize_app(credentials.Certificate(str(cred_path)), options=options)
+
+    print("Ensuring demo accounts exist in Firebase Auth...")
+    tokens: dict[str, str] = {}
+    exchange_url = (
+        f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key={FIREBASE_WEB_API_KEY}"
+    )
+    for key, info in DEMO_USERS.items():
+        email = info["email"]
+        full_name = info["full_name"]
+        try:
+            fb_user = firebase_auth.get_user_by_email(email)
+            firebase_auth.update_user(fb_user.uid, password=SEED_DEMO_PASSWORD, display_name=full_name)
+        except firebase_auth.UserNotFoundError:
+            fb_user = firebase_auth.create_user(
+                email=email,
+                password=SEED_DEMO_PASSWORD,
+                display_name=full_name,
+                email_verified=True,
+            )
+
+        custom_token = firebase_auth.create_custom_token(fb_user.uid)
+        if isinstance(custom_token, bytes):
+            custom_token = custom_token.decode("utf-8")
+
+        resp = client.post(
+            exchange_url,
+            json={"token": custom_token, "returnSecureToken": True},
+            timeout=15.0,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Firebase custom token exchange failed for {email}: {resp.text}")
+        tokens[key] = resp.json()["idToken"]
+
+    return tokens
 
 
 def pg_connect(dbname: str) -> psycopg.Connection:
@@ -152,12 +234,20 @@ def assign_staff_hotel(hotel_id: str) -> None:
 
 
 def seed_demo() -> None:
+    global ADMIN_TOKEN, PARTNER_TOKEN, STAFF_TOKEN, CUSTOMER_TOKEN, BUSINESS_TOKEN
+
     today = date.today()
     cal_start = today.isoformat()
     cal_end = (today + timedelta(days=30)).isoformat()
 
     with httpx.Client() as client:
         wait_for_gateway(client)
+        tokens = resolve_demo_tokens(client)
+        ADMIN_TOKEN = tokens["admin"]
+        PARTNER_TOKEN = tokens["partner"]
+        STAFF_TOKEN = tokens["staff"]
+        CUSTOMER_TOKEN = tokens["customer"]
+        BUSINESS_TOKEN = tokens["business"]
         seed_accounts(client)
 
         existing = api_call(client, "GET", "/api/v1/hotels/mine", token=ADMIN_TOKEN)
@@ -521,6 +611,8 @@ def seed_demo() -> None:
         print("Demo seed complete:")
         print("  - Hotels: 3 ACTIVE (Ho Chi Minh, Ha Noi, Da Nang) + 1 PENDING (Phu Quoc)")
         print("  - Accounts: customer@hotel.vn (STUDENT), partner@hotel.vn, staff@hotel.vn, admin@hotel.vn")
+        if FIREBASE_CREDENTIALS_PATH and FIREBASE_WEB_API_KEY:
+            print(f"  - Firebase Demo Password: {SEED_DEMO_PASSWORD}")
         print(f"  - Sample Paid Booking: {booking['booking_code']} ({pay['amount']} VND)")
 
 

@@ -101,6 +101,8 @@ services:
       start_period: 15s
     networks:
       - hotel_booking_net
+    volumes:
+      - ./secrets/firebase-service-account.json:/run/secrets/firebase-sa.json:ro
 
   room-inventory-service:
     build: ./services/room-inventory-service
@@ -352,7 +354,7 @@ services:
 
   seed:
     profiles: ["seed"]
-    build: ./services/reservation-booking-service
+    build: ./services/auth-user-service
     container_name: hotel-seed
     depends_on:
       postgres:
@@ -374,8 +376,13 @@ services:
       PAYMENT_DB_NAME: ${PAYMENT_DB_NAME:-payment_db}
       STAY_DB_NAME: ${STAY_DB_NAME:-stay_db}
       NOTIFICATION_DB_NAME: ${NOTIFICATION_DB_NAME:-notification_db}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_CREDENTIALS_PATH: ${FIREBASE_CREDENTIALS_PATH:-}
+      FIREBASE_WEB_API_KEY: ${FIREBASE_WEB_API_KEY:-AIzaSyBy-88hHMu7IRZkwccvB3wR2UObnVxdS_g}
+      SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-DemoPassword123!}
     volumes:
       - ./scripts:/scripts:ro
+      - ./secrets/firebase-service-account.json:/run/secrets/firebase-sa.json:ro
     entrypoint: ["python", "/scripts/seed_demo.py"]
     networks:
       - hotel_booking_net

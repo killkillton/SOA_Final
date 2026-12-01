@@ -590,6 +590,15 @@
     ["e.g. Nguyễn Văn A", "Ví dụ: Nguyễn Văn A"],
     ["Please enter your full name.", "Vui lòng nhập họ tên đầy đủ."],
     ["Phone Number", "Số điện thoại"],
+    ["Password", "Mật khẩu"],
+    ["Enter your password", "Nhập mật khẩu"],
+    ["At least 6 characters", "Ít nhất 6 ký tự"],
+    ["Forgot password?", "Quên mật khẩu?"],
+    ["Please enter your password.", "Vui lòng nhập mật khẩu."],
+    ["Password must be at least 6 characters.", "Mật khẩu phải có ít nhất 6 ký tự."],
+    ["Password reset email sent. Check your inbox.", "Đã gửi email đặt lại mật khẩu. Vui lòng kiểm tra hộp thư."],
+    ["Demo accounts (Firebase Auth)", "Tài khoản mẫu (Firebase Auth)"],
+    ["Continue with Google", "Tiếp tục với Google"],
   ];
 
   const enToVi = new Map(pairs);

@@ -185,7 +185,7 @@
   }
 
   async function apiRequest(method, path, options = {}) {
-    const { body = null, headers = {}, silentError = false, tokenOverride = null } = options;
+    const { body = null, headers = {}, silentError = false, tokenOverride = null, _retried = false } = options;
     const reqHeaders = { ...headers };
     const authToken = tokenOverride !== null ? tokenOverride : state.token;
     if (authToken) {
@@ -205,6 +205,24 @@
       appendInspectorLog(method, path, 0, { error: err.message });
       if (!silentError) showToast(msg, "error");
       throw new Error(msg);
+    }
+
+    if (
+      resp.status === 401 &&
+      !_retried &&
+      !tokenOverride &&
+      authToken &&
+      !authToken.startsWith("dev:") &&
+      window.StayFirebaseAuth?.isReady()
+    ) {
+      try {
+        const freshToken = await window.StayFirebaseAuth.getFreshToken(true);
+        if (freshToken) {
+          state.token = freshToken;
+          localStorage.setItem(STORAGE_TOKEN, freshToken);
+          return apiRequest(method, path, { ...options, _retried: true });
+        }
+      } catch (_) {}
     }
 
     const raw = await resp.text();
