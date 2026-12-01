@@ -80,8 +80,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${AUTH_DB_NAME:-auth_db}
+      REDIS_URL: redis://redis:6379/0
+      ROOM_SERVICE_URL: http://room-inventory-service:8002
+      NOTIFICATION_SERVICE_URL: http://notification-service:8006
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
       FIREBASE_CREDENTIALS_PATH: ${FIREBASE_CREDENTIALS_PATH:-}
       AUTH_DEV_MODE: ${AUTH_DEV_MODE:-true}
@@ -175,8 +180,10 @@ services:
       AUTH_SERVICE_URL: http://auth-user-service:8001
       ROOM_SERVICE_URL: http://room-inventory-service:8002
       PAYMENT_SERVICE_URL: http://payment-settlement-service:8004
+      STAY_SERVICE_URL: http://checkin-stay-service:8005
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
       ENABLE_MQ_CONSUMER: "true"
+      ENABLE_NO_SHOW_SCHEDULER: "true"
     ports:
       - "${RESERVATION_SERVICE_PORT:-8003}:8003"
     healthcheck:
@@ -215,6 +222,16 @@ services:
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
       VAT_RATE: ${VAT_RATE:-0.10}
+      REQUIRE_PAYMENT_OTP: ${REQUIRE_PAYMENT_OTP:-true}
+      VNP_TMN_CODE: ${VNP_TMN_CODE:-}
+      VNP_HASH_SECRET: ${VNP_HASH_SECRET:-}
+      VNP_URL: ${VNP_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNP_RETURN_URL: ${VNP_RETURN_URL:-http://localhost:3000/payment/vnpay-return}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
     ports:
       - "${PAYMENT_SERVICE_PORT:-8004}:8004"
     healthcheck:

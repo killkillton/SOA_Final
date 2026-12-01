@@ -33,10 +33,16 @@ def test_gateway_routing_internal_block_and_rate_limit(load_service, monkeypatch
 
         routes = [
             ("/api/v1/auth/verify", "http://auth-user-service:8001/api/v1/auth/verify"),
+            ("/api/v1/admin/student-verifications", "http://auth-user-service:8001/api/v1/admin/student-verifications"),
             ("/api/v1/hotels", "http://room-inventory-service:8002/api/v1/hotels"),
             ("/api/v1/admin/hotels/1/status", "http://room-inventory-service:8002/api/v1/admin/hotels/1/status"),
             ("/api/v1/bookings/me", "http://reservation-booking-service:8003/api/v1/bookings/me"),
             ("/api/v1/payments/init", "http://payment-settlement-service:8004/api/v1/payments/init"),
+            ("/api/v1/payments/vnpay/create-payment-url", "http://payment-settlement-service:8004/api/v1/payments/vnpay/create-payment-url"),
+            ("/api/v1/payments/vnpay/return", "http://payment-settlement-service:8004/api/v1/payments/vnpay/return"),
+            ("/api/v1/payments/vnpay/ipn", "http://payment-settlement-service:8004/api/v1/payments/vnpay/ipn"),
+            ("/api/v1/refunds/booking/1", "http://payment-settlement-service:8004/api/v1/refunds/booking/1"),
+            ("/api/v1/admin/refunds", "http://payment-settlement-service:8004/api/v1/admin/refunds"),
             ("/api/v1/reports/hotels/1/revenue", "http://payment-settlement-service:8004/api/v1/reports/hotels/1/revenue"),
             ("/api/v1/stays", "http://checkin-stay-service:8005/api/v1/stays"),
             ("/api/v1/notifications", "http://notification-service:8006/api/v1/notifications"),

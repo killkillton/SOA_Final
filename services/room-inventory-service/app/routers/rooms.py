@@ -155,6 +155,7 @@ def list_calendar_endpoint(
     room_type_id: uuid.UUID,
     start_date: date,
     end_date: date,
+    actor: AuthUser | None = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ) -> list[RoomInventoryCalendar]:
-    return list_calendar_range(db, room_type_id, start_date, end_date)
+    return list_calendar_range(db, room_type_id, start_date, end_date, actor=actor)

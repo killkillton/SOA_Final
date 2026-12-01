@@ -262,3 +262,76 @@ def test_holds_and_physical_room_lifecycle(load_service):
             ).status_code
             == 200
         )
+
+
+def test_quote_snapshot_hotel_vat_8pct_and_partial_hold_release(load_service):
+    with load_service("services/room-inventory-service") as svc:
+        seed = _seed_active_hotel_and_inventory(svc)
+
+        # Configure hotel-level 8% VAT and custom cancellation_penalty_rate on rate plan.
+        svc.set_actor(role="ADMIN")
+        upd_hotel = svc.client.patch(
+            f"/api/v1/hotels/{seed['hotel_id']}",
+            json={"vat_rate": "0.08"},
+        )
+        assert upd_hotel.status_code == 200
+
+        upd_rp = svc.client.patch(
+            f"/api/v1/rate-plans/{seed['std_rate_plan_id']}",
+            json={"cancellation_penalty_rate": "0.3500"},
+        )
+        assert upd_rp.status_code == 200
+
+        quote = svc.client.post(
+            "/api/v1/internal/quote",
+            headers=INTERNAL_HEADERS,
+            json={
+                "hotel_id": seed["hotel_id"],
+                "room_type_id": seed["room_type_id"],
+                "rate_plan_id": seed["std_rate_plan_id"],
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 1,
+                "num_adults": 2,
+                "num_children": 0,
+            },
+        )
+        assert quote.status_code == 200
+        q = quote.json()
+        # 2 nights * 1,000,000 = 2,000,000; 5% service = 100,000; 8% VAT on 2,100,000 = 168,000
+        assert q["price"]["vat_amount"] == 168_000
+        assert q["price"]["total_amount"] == 2_268_000
+        assert q["policy_snapshot_json"]["cancellation_penalty_rate"] == "0.3500"
+        assert "tiers" in q["policy_snapshot_json"]["late_checkout_policy_json"]
+
+        # Partial hold release for 2-night stay (from_date = checkin + 1 only frees night 2).
+        hold = svc.client.post(
+            "/api/v1/internal/holds",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(uuid.uuid4()),
+                "room_type_id": seed["room_type_id"],
+                "check_in_date": seed["checkin"].isoformat(),
+                "check_out_date": seed["checkout"].isoformat(),
+                "rooms_count": 2,
+            },
+        ).json()
+
+        rel = svc.client.post(
+            f"/api/v1/internal/holds/{hold['hold_id']}/release",
+            headers=INTERNAL_HEADERS,
+            json={"from_date": (seed["checkin"] + timedelta(days=1)).isoformat()},
+        )
+        assert rel.status_code == 200
+        assert rel.json()["status"] == "RELEASED"
+
+        cal = svc.client.get(
+            f"/api/v1/room-types/{seed['room_type_id']}/calendar",
+            params={
+                "start_date": seed["checkin"].isoformat(),
+                "end_date": (seed["checkout"] - timedelta(days=1)).isoformat(),
+            },
+        ).json()
+        # Night 1 stays reserved (2), Night 2 was released (0)
+        assert cal[0]["reserved_count"] == 2
+        assert cal[1]["reserved_count"] == 0

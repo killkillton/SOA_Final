@@ -100,6 +100,24 @@ def _handle_payment_succeeded(ch, method, _properties, body: bytes) -> None:
         ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
 
 
+def _handle_booking_event(ch, method, _properties, body: bytes) -> None:
+    from app.services import invalidate_stays_for_booking
+
+    try:
+        data = json.loads(body.decode("utf-8"))
+        booking_id = uuid.UUID(data["booking_id"])
+        reason_status = str(data.get("reason_status", "CANCELLED"))
+        db = SessionLocal()
+        try:
+            invalidate_stays_for_booking(db, booking_id, reason_status=reason_status)
+        finally:
+            db.close()
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+    except Exception:
+        logger.warning("Could not invalidate stay from booking event", exc_info=True)
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+
+
 def _consume_loop() -> None:
     while not _stop_event.is_set():
         connection = None
@@ -113,10 +131,26 @@ def _consume_loop() -> None:
                 exchange="payment.succeeded",
                 routing_key="#",
             )
+            channel.exchange_declare(exchange="booking.events", exchange_type="topic", durable=True)
+            channel.queue_declare(queue="stay.booking_events.queue", durable=True)
+            channel.queue_bind(
+                queue="stay.booking_events.queue",
+                exchange="booking.events",
+                routing_key="booking.cancelled",
+            )
+            channel.queue_bind(
+                queue="stay.booking_events.queue",
+                exchange="booking.events",
+                routing_key="booking.no_show",
+            )
             channel.basic_qos(prefetch_count=10)
             channel.basic_consume(
                 queue="stay.payment_succeeded.queue",
                 on_message_callback=_handle_payment_succeeded,
+            )
+            channel.basic_consume(
+                queue="stay.booking_events.queue",
+                on_message_callback=_handle_booking_event,
             )
             while not _stop_event.is_set():
                 connection.process_data_events(time_limit=1.0)

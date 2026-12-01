@@ -22,7 +22,7 @@ def test_notification_send_retry_and_scoping(load_service, monkeypatch):
             headers=INTERNAL_HEADERS,
             json={
                 "user_id": str(user_a),
-                "type": "BOOKING_CONFIRM",
+                "type": "RECEIPT",
                 "recipient_email": "alice@example.com",
                 "subject": "Confirmed",
                 "body": "Booking confirmed.",

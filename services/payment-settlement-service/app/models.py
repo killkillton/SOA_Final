@@ -31,6 +31,7 @@ class PaymentGateway(str, enum.Enum):
 class PaymentStatus(str, enum.Enum):
     PENDING = "PENDING"
     PAID = "PAID"
+    FAILED = "FAILED"
     REFUNDED = "REFUNDED"
 
 
@@ -48,6 +49,7 @@ class VatIssuerType(str, enum.Enum):
 class VatInvoiceStatus(str, enum.Enum):
     REGISTERED = "REGISTERED"
     ISSUED = "ISSUED"
+    VOID = "VOID"
 
 
 class TimestampMixin:
@@ -78,6 +80,11 @@ class PayoutBatch(TimestampMixin, Base):
         nullable=False,
         default=PayoutStatus.PENDING,
     )
+    transfer_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    bank_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    bank_account_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transfer_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -156,6 +163,11 @@ class Refund(TimestampMixin, Base):
         index=True,
     )
     booking_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    gateway: Mapped[PaymentGateway | None] = mapped_column(
+        Enum(PaymentGateway, name="payment_gateway"),
+        nullable=True,
+    )
+    gateway_refund_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     refund_amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[RefundStatus] = mapped_column(
@@ -163,4 +175,7 @@ class Refund(TimestampMixin, Base):
         nullable=False,
         default=RefundStatus.PROCESSING,
     )
+    retry_count: Mapped[int] = mapped_column(nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

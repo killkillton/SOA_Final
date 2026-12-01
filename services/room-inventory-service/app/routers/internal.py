@@ -1,12 +1,13 @@
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Body, Depends, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Hotel, InventoryHold, PhysicalRoom
 from app.schemas import (
     HoldCreateRequest,
+    HoldReleaseRequest,
     HoldResponse,
     HotelResponse,
     InternalQuoteRequest,
@@ -22,6 +23,7 @@ from app.services import (
     create_inventory_hold,
     expire_inventory_hold,
     internal_update_physical_room_status,
+    list_hotels_by_partner_internal,
     release_inventory_hold,
 )
 
@@ -30,6 +32,14 @@ router = APIRouter(
     tags=["internal"],
     dependencies=[Depends(verify_internal_api_key)],
 )
+
+
+@router.get("/hotels/by-partner/{partner_user_id}", response_model=list[HotelResponse])
+def get_internal_hotels_by_partner(
+    partner_user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> list[Hotel]:
+    return list_hotels_by_partner_internal(db, partner_user_id)
 
 
 @router.get("/hotels/{hotel_id}", response_model=HotelResponse)
@@ -53,8 +63,12 @@ def confirm_hold(hold_id: uuid.UUID, db: Session = Depends(get_db)) -> Inventory
 
 
 @router.post("/holds/{hold_id}/release", response_model=HoldResponse)
-def release_hold(hold_id: uuid.UUID, db: Session = Depends(get_db)) -> InventoryHold:
-    return release_inventory_hold(db, hold_id)
+def release_hold(
+    hold_id: uuid.UUID,
+    payload: HoldReleaseRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+) -> InventoryHold:
+    return release_inventory_hold(db, hold_id, from_date=payload.from_date if payload else None)
 
 
 @router.post("/holds/{hold_id}/expire", response_model=HoldResponse)

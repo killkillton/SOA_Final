@@ -8,7 +8,7 @@ from app.database import get_db
 from app.models import VatInvoice
 from app.schemas import VatInvoiceResponse, VatIssueRequest, VatRegisterRequest
 from app.security import AuthUser, get_current_user, require_roles
-from app.services import issue_vat_invoice, register_vat_invoice
+from app.services import issue_vat_invoice, list_booking_vat_invoices, register_vat_invoice
 
 router = APIRouter(prefix="/api/v1/vat-invoices", tags=["vat"])
 staff_or_partner_or_admin = require_roles("HOTEL_STAFF", "HOTEL_PARTNER", "ADMIN")
@@ -36,7 +36,7 @@ def issue_vat_endpoint(
 @router.get("/booking/{booking_id}", response_model=list[VatInvoiceResponse])
 def list_booking_vat_endpoint(
     booking_id: uuid.UUID,
-    _actor: AuthUser = Depends(get_current_user),
+    actor: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[VatInvoice]:
-    return list(db.scalars(select(VatInvoice).where(VatInvoice.booking_id == booking_id)))
+    return list_booking_vat_invoices(db, booking_id, actor)

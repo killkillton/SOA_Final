@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -102,6 +103,9 @@ class StayResponse(BaseModel):
     hotel_id: uuid.UUID
     current_physical_room_id: uuid.UUID | None
     voucher_qr_code: str | None
+    is_qr_valid: bool = True
+    qr_invalidated_at: datetime | None = None
+    cancelled_at: datetime | None = None
     incidental_deposit_amount: int
     deposit_status: DepositStatus
     folio_balance_due: int
@@ -112,6 +116,30 @@ class StayResponse(BaseModel):
     handled_by_staff_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime | None
+    booking_status: str | None = None
+    can_check_in: bool = False
+    check_in_block_reason: str | None = None
     guests: list[StayGuestResponse] = []
     assignments: list[StayRoomAssignmentResponse] = []
     folio_items: list[FolioItemResponse] = []
+
+
+class StayInvalidateRequest(BaseModel):
+    reason_status: Literal["CANCELLED", "NO_SHOW"] = "CANCELLED"
+
+
+class CheckOutRequest(BaseModel):
+    waive_late_fee: bool = False
+    waive_reason: str | None = None
+
+
+class CheckoutPreviewResponse(BaseModel):
+    stay_id: uuid.UUID
+    folio_balance_due: int
+    deposit_status: DepositStatus
+    incidental_deposit_amount: int
+    calculated_late_checkout_fee: int
+    late_checkout_reason: str | None = None
+    total_due_with_late_fee: int
+    can_checkout: bool
+    block_reasons: list[str] = []

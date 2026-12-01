@@ -25,6 +25,8 @@ class StayStatus(str, enum.Enum):
     WAITING = "WAITING"
     CHECKED_IN = "CHECKED_IN"
     CHECKED_OUT = "CHECKED_OUT"
+    CANCELLED = "CANCELLED"
+    NO_SHOW = "NO_SHOW"
 
 
 class IdDocumentType(str, enum.Enum):
@@ -41,13 +43,12 @@ class RoomAssignmentReason(str, enum.Enum):
 
 class FolioItemType(str, enum.Enum):
     ROOM_CHARGE = "ROOM_CHARGE"
-    SERVICE_FEE = "SERVICE_FEE"
+    SERVICE_CHARGE = "SERVICE_CHARGE"
     VAT = "VAT"
-    MINIBAR = "MINIBAR"
-    LAUNDRY = "LAUNDRY"
-    LATE_CHECKOUT = "LATE_CHECKOUT"
+    EXTRA_CHARGE = "EXTRA_CHARGE"
     EARLY_CHECKIN = "EARLY_CHECKIN"
-    DAMAGE = "DAMAGE"
+    LATE_CHECKOUT = "LATE_CHECKOUT"
+    ONLINE_PAYMENT = "ONLINE_PAYMENT"
     PAYMENT = "PAYMENT"
     ADJUSTMENT = "ADJUSTMENT"
 
@@ -74,6 +75,9 @@ class Stay(TimestampMixin, Base):
     hotel_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     current_physical_room_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     voucher_qr_code: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True, index=True)
+    is_qr_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    qr_invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     incidental_deposit_amount: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     deposit_status: Mapped[DepositStatus] = mapped_column(
         Enum(DepositStatus, name="deposit_status"),

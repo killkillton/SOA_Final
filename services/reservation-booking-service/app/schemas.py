@@ -1,10 +1,18 @@
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models import BookingSource, BookingStatus
+
+
+class VatRegistrationPayload(BaseModel):
+    buyer_name: str = Field(min_length=1, max_length=255)
+    buyer_tax_code: str = Field(min_length=1, max_length=64)
+    buyer_address: str = Field(min_length=1, max_length=500)
+    receiver_email: EmailStr
 
 
 class BookingItemInput(BaseModel):
@@ -24,6 +32,7 @@ class BookingCreateRequest(BaseModel):
     primary_guest_email: EmailStr | None = None
     special_requests: str | None = None
     require_vat_invoice: bool = False
+    vat_info: VatRegistrationPayload | None = None
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
     items: list[BookingItemInput] = Field(min_length=1)
 
@@ -37,6 +46,7 @@ class WalkInBookingCreateRequest(BaseModel):
     primary_guest_email: EmailStr | None = None
     special_requests: str | None = None
     require_vat_invoice: bool = False
+    vat_info: VatRegistrationPayload | None = None
     paid_amount: int = Field(default=0, ge=0)
     items: list[BookingItemInput] = Field(min_length=1)
 
@@ -61,16 +71,46 @@ class BookingOtpResponse(BaseModel):
 class BookingCancelRequest(BaseModel):
     otp_code: str = Field(min_length=6, max_length=6)
     reason: str | None = None
+    simulate_gateway_failure: bool = False
 
 
 class BookingNoShowRequest(BaseModel):
     reason: str | None = None
 
 
+class LateArrivalRequest(BaseModel):
+    note: str | None = None
+
+
 class InternalMarkPaidRequest(BaseModel):
     paid_amount: int = Field(ge=1)
     payment_id: uuid.UUID | None = None
     allow_expired_recovery: bool = False
+
+
+class CancelItemBreakdown(BaseModel):
+    item_id: uuid.UUID
+    room_type_id: uuid.UUID
+    item_total: int
+    is_refundable: bool
+    free_cancel_hours: int | None
+    penalty_rate: Decimal
+    penalty_amount: int
+
+
+class BookingCancelPreviewResponse(BaseModel):
+    booking_id: uuid.UUID
+    booking_code: str
+    status: BookingStatus
+    total_amount: int
+    paid_amount: int
+    scheduled_penalty_amount: int
+    retained_penalty_amount: int
+    refund_amount: int
+    is_free_cancel: bool
+    can_cancel: bool
+    block_reason: str | None = None
+    item_breakdowns: list[CancelItemBreakdown] = []
 
 
 class BookingItemResponse(BaseModel):
@@ -125,7 +165,14 @@ class BookingResponse(BaseModel):
     require_vat_invoice: bool
     status: BookingStatus
     expires_at: datetime | None
+    cancelled_at: datetime | None = None
+    cancellation_penalty_amount: int = 0
+    refunded_amount: int = 0
+    late_arrival_notified: bool = False
     created_at: datetime
     updated_at: datetime | None
+    refund_status: str | None = None
+    price_diff: int | None = None
+    additional_amount_due: int | None = None
     items: list[BookingItemResponse] = []
     logs: list[BookingLogResponse] = []

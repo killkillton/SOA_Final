@@ -408,11 +408,15 @@
   }
 
   async function navigate(routeId) {
-    const allowed = new Set(["login", "explore", "trips", "partner", "staff", "admin"]);
+    const allowed = new Set(["login", "explore", "trips", "partner", "staff", "admin", "vnpay-return"]);
     const target = allowed.has(routeId) ? routeId : "login";
     state.route = target;
-    if (window.location.hash !== `#${target}`) {
-      window.location.hash = `#${target}`;
+    if (target !== "vnpay-return") {
+      if (window.location.pathname !== "/") {
+        window.history.replaceState(null, "", `/#${target}`);
+      } else if (window.location.hash !== `#${target}`) {
+        window.location.hash = `#${target}`;
+      }
     }
     renderChrome();
 
@@ -425,6 +429,8 @@
       await window.StayGuestViews.renderExploreView(root);
     } else if (target === "trips") {
       await window.StayGuestViews.renderTripsView(root);
+    } else if (target === "vnpay-return") {
+      await window.StayGuestViews.renderVnpayReturnView(root);
     } else if (target === "partner") {
       await window.StayPartnerViews.renderPartnerView(root);
     } else if (target === "staff") {
@@ -473,6 +479,11 @@
         const refreshed = await apiRequest("POST", "/api/v1/auth/sync", { body: {}, silentError: true });
         saveSession(state.token, refreshed);
       } catch (_) {}
+    }
+
+    if (window.location.pathname === "/payment/vnpay-return" || window.location.search.includes("vnp_TxnRef=")) {
+      await navigate("vnpay-return");
+      return;
     }
 
     const rawHash = window.location.hash.replace(/^#/, "");
