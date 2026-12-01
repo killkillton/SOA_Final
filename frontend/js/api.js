@@ -40,11 +40,10 @@
     localStorage.setItem(STORAGE_GW, clean);
   }
 
-  const vndFmt = new Intl.NumberFormat("vi-VN");
-
   function formatVnd(amount) {
     if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return "-";
-    return `${vndFmt.format(Number(amount))} VND`;
+    const locale = window.StayI18n?.getLanguage() === "en" ? "en-US" : "vi-VN";
+    return `${new Intl.NumberFormat(locale).format(Number(amount))} VND`;
   }
 
   function isoDateOffset(days) {
@@ -121,6 +120,7 @@
         node.appendChild(document.createTextNode(String(child)));
       }
     });
+    window.StayI18n?.translateNode(node);
     return node;
   }
 
@@ -134,7 +134,7 @@
     return el("span", { className: `badge badge-${tone || statusTone(text)}`, text: String(text).replace(/_/g, " ") });
   }
 
-  function hotelCoverSvg(name, city, stars) {
+  function hotelCoverSvg(name, city) {
     let hash = 0;
     const seed = `${name}-${city}`;
     for (let i = 0; i < seed.length; i += 1) {
@@ -142,8 +142,6 @@
     }
     const c1 = `hsl(${(hash + 185) % 360}, 62%, 24%)`;
     const c2 = `hsl(${(hash + 215) % 360}, 52%, 40%)`;
-    const starText = stars ? `${"*".repeat(Math.min(5, Math.max(1, Number(stars))))}` : "";
-    const safeCity = String(city || "Vietnam").replace(/[<>&"']/g, "").slice(0, 26);
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 220">` +
       `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs>` +
@@ -152,7 +150,6 @@
       `<rect x="42" y="92" width="70" height="128" rx="4" fill="rgba(255,255,255,0.14)"/>` +
       `<rect x="122" y="62" width="96" height="158" rx="4" fill="rgba(255,255,255,0.2)"/>` +
       `<rect x="228" y="106" width="84" height="114" rx="4" fill="rgba(255,255,255,0.12)"/>` +
-      `<text x="24" y="38" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" opacity="0.92">${safeCity} ${starText}</text>` +
       `</svg>`;
     return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
   }
