@@ -1,4 +1,5 @@
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -29,6 +30,8 @@ def process_email_message(db: Session, payload: SendNotificationRequest) -> Noti
                 payload.recipient_email,
                 exc,
             )
+            if attempt + 1 < attempts:
+                time.sleep(2**attempt)
             continue
 
     log = NotificationLog(
