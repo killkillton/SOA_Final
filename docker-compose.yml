@@ -155,7 +155,7 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
       SMTP_PLUS_ALIAS_EMAIL: ${SMTP_PLUS_ALIAS_EMAIL:-}
-      SMTP_ALIAS_DOMAINS: ${SMTP_ALIAS_DOMAINS:-hotel.vn,university.edu.vn,local,example.com}
+      SMTP_ALIAS_DOMAINS: ${SMTP_ALIAS_DOMAINS:-hotel.vn,stayvn.vn,university.edu.vn,local,example.com}
     ports:
       - "${NOTIFICATION_SERVICE_PORT:-8006}:8006"
     healthcheck:
