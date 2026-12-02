@@ -101,6 +101,33 @@ Hệ thống hỗ trợ đăng nhập trực tiếp tại màn hình **Sign In**
 | **RedisInsight** | [http://localhost:5540](http://localhost:5540) | — | Giao diện quản trị Redis; thêm database với host `redis` và port `6379` |
 | **RabbitMQ Management** | [http://localhost:15672](http://localhost:15672) | — | Broker (`guest` / `guest`) cho `booking.delay_15m`, `payment.succeeded`, `notification.email.queue` |
 
+### 2.5. Kiểm tra PostgreSQL bằng Command Prompt:
+1. Mở `cmd.exe`, chuyển đến thư mục dự án và khởi động PostgreSQL nếu chưa chạy:
+   ```bat
+   cd C:\Users\HOME\OneDrive\Desktop\SOA_Final
+   docker compose up -d postgres
+   ```
+2. Mở `psql` trong container PostgreSQL:
+   ```bat
+   docker exec -it hotel-postgres psql -U postgres -d postgres
+   ```
+3. Tại dấu nhắc `psql`, dùng các lệnh sau để liệt kê database và kết nối vào database cần kiểm tra:
+   ```text
+   \l
+   \c auth_db
+   \dt
+   ```
+   Dự án có sáu database nghiệp vụ: `auth_db`, `room_inventory_db`, `reservation_db`, `payment_db`, `stay_db` và `notification_db`. Thay `auth_db` bằng tên database cần xem.
+4. Xem cấu trúc bảng và một số dòng dữ liệu (ví dụ bảng `users` trong `auth_db`):
+   ```sql
+   \d users
+   SELECT * FROM users LIMIT 5;
+   ```
+5. Thoát `psql`:
+   ```text
+   \q
+   ```
+
 ---
 
 ## 3. DỮ LIỆU MẪU TỪ SCRIPT SEED (`scripts/seed_demo.py`)
