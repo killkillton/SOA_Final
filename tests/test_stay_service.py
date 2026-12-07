@@ -1032,3 +1032,250 @@ def test_charge_configured_hotel_service_to_stay_folio(load_service, monkeypatch
         items = svc.client.get(f"/api/v1/stays/{stay['stay_id']}/folio-items").json()
         assert len(items) == 3
         assert items[-1]["amount"] == 500_000
+
+
+def test_staff_daily_operations_arrivals_departures_and_isolation(load_service, monkeypatch):
+    with load_service("services/checkin-stay-service") as svc:
+        hotel_id = uuid.uuid4()
+        other_hotel_id = uuid.uuid4()
+        rt_deluxe = uuid.uuid4()
+        rt_suite = uuid.uuid4()
+        rm_101 = uuid.uuid4()
+        rm_102 = uuid.uuid4()
+        rm_201 = uuid.uuid4()
+        rm_202 = uuid.uuid4()
+
+        today_vn = datetime.now(svc.services.VN_TZ).date()
+        yesterday = today_vn - timedelta(days=1)
+        tomorrow = today_vn + timedelta(days=1)
+
+        def create_stay(bk_id, item_id):
+            return svc.client.post(
+                "/api/v1/internal/stays",
+                headers=INTERNAL_HEADERS,
+                json={"booking_id": str(bk_id), "booking_item_id": str(item_id), "hotel_id": str(hotel_id)},
+            ).json()
+
+        # 1. WAITING arrival today (unassigned room, must resolve room_type_name and room_number=None)
+        bk_arr_wait, bi_arr_wait = uuid.uuid4(), uuid.uuid4()
+        create_stay(bk_arr_wait, bi_arr_wait)
+
+        # 2. CHECKED_IN arrival today (room 101)
+        bk_arr_in, bi_arr_in = uuid.uuid4(), uuid.uuid4()
+        st_arr_in = create_stay(bk_arr_in, bi_arr_in)
+
+        # 3. CHECKED_IN departure today (room 102, check_out == today_vn)
+        bk_dep_due, bi_dep_due = uuid.uuid4(), uuid.uuid4()
+        st_dep_due = create_stay(bk_dep_due, bi_dep_due)
+
+        # 4. CHECKED_OUT departure today (check_out == today_vn)
+        bk_dep_done, bi_dep_done = uuid.uuid4(), uuid.uuid4()
+        st_dep_done = create_stay(bk_dep_done, bi_dep_done)
+
+        # 5. CANCELLED booking arriving today (must be excluded)
+        bk_cancel, bi_cancel = uuid.uuid4(), uuid.uuid4()
+        create_stay(bk_cancel, bi_cancel)
+
+        # 6. Arrival tomorrow (for ?date=tomorrow filter check)
+        bk_tmrw, bi_tmrw = uuid.uuid4(), uuid.uuid4()
+        create_stay(bk_tmrw, bi_tmrw)
+
+        bookings_payload = [
+            {
+                "booking_id": str(bk_arr_wait),
+                "booking_code": "BK-AWAIT",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Arrival Waiting",
+                "primary_guest_phone": "0901111111",
+                "check_in_date": today_vn.isoformat(),
+                "check_out_date": tomorrow.isoformat(),
+                "total_amount": 1_000_000,
+                "paid_amount": 1_000_000,
+                "items": [{"item_id": str(bi_arr_wait), "room_type_id": str(rt_suite), "unit_price_snapshot": 1_000_000, "subtotal": 1_000_000, "policy_snapshot_json": {"check_out_time": "12:00"}}],
+            },
+            {
+                "booking_id": str(bk_arr_in),
+                "booking_code": "BK-AIN",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Arrival CheckedIn",
+                "check_in_date": today_vn.isoformat(),
+                "check_out_date": tomorrow.isoformat(),
+                "total_amount": 1_000_000,
+                "paid_amount": 1_000_000,
+                "items": [{"item_id": str(bi_arr_in), "room_type_id": str(rt_deluxe), "unit_price_snapshot": 1_000_000, "subtotal": 1_000_000, "policy_snapshot_json": {"check_out_time": "12:00"}}],
+            },
+            {
+                "booking_id": str(bk_dep_due),
+                "booking_code": "BK-DDUE",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Departure Due",
+                "check_in_date": yesterday.isoformat(),
+                "check_out_date": today_vn.isoformat(),
+                "total_amount": 1_000_000,
+                "paid_amount": 1_000_000,
+                "items": [{"item_id": str(bi_dep_due), "room_type_id": str(rt_deluxe), "unit_price_snapshot": 1_000_000, "subtotal": 1_000_000, "policy_snapshot_json": {"check_out_time": "12:00"}}],
+            },
+            {
+                "booking_id": str(bk_dep_done),
+                "booking_code": "BK-DDONE",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Departure Done",
+                "check_in_date": yesterday.isoformat(),
+                "check_out_date": today_vn.isoformat(),
+                "total_amount": 1_000_000,
+                "paid_amount": 1_000_000,
+                "items": [{"item_id": str(bi_dep_done), "room_type_id": str(rt_suite), "unit_price_snapshot": 1_000_000, "subtotal": 1_000_000, "policy_snapshot_json": {"check_out_time": "12:00"}}],
+            },
+            {
+                "booking_id": str(bk_cancel),
+                "booking_code": "BK-CAN",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CANCELLED",
+                "primary_guest_name": "Cancelled Guest",
+                "check_in_date": today_vn.isoformat(),
+                "check_out_date": tomorrow.isoformat(),
+                "total_amount": 1_000_000,
+                "paid_amount": 0,
+                "items": [{"item_id": str(bi_cancel), "room_type_id": str(rt_deluxe), "unit_price_snapshot": 1_000_000, "subtotal": 1_000_000, "policy_snapshot_json": {"check_out_time": "12:00"}}],
+            },
+            {
+                "booking_id": str(bk_tmrw),
+                "booking_code": "BK-TMRW",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Tomorrow Guest",
+                "check_in_date": tomorrow.isoformat(),
+                "check_out_date": (tomorrow + timedelta(days=1)).isoformat(),
+                "total_amount": 1_000_000,
+                "paid_amount": 1_000_000,
+                "items": [{"item_id": str(bi_tmrw), "room_type_id": str(rt_suite), "unit_price_snapshot": 1_000_000, "subtotal": 1_000_000, "policy_snapshot_json": {"check_out_time": "12:00"}}],
+            },
+        ]
+
+        monkeypatch.setattr(svc.services, "get_booking", lambda bid: next(b for b in bookings_payload if b["booking_id"] == str(bid)))
+        monkeypatch.setattr(svc.services, "update_physical_room_status", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(svc.services, "mark_booking_checked_in", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(svc.services, "complete_booking", lambda *_args, **_kwargs: None)
+
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=hotel_id)
+
+        def do_checkin(stay_id_str, room_uuid, guest_name, doc_num):
+            resp_ci = svc.client.post(
+                f"/api/v1/stays/{stay_id_str}/check-in",
+                json={
+                    "physical_room_id": str(room_uuid),
+                    "incidental_deposit_amount": 0,
+                    "guests": [
+                        {
+                            "full_name": guest_name,
+                            "id_document_type": "CCCD",
+                            "id_document_number": doc_num,
+                            "nationality": "Vietnam",
+                            "is_primary_guest": True,
+                        }
+                    ],
+                },
+            )
+            assert resp_ci.status_code == 200
+
+        do_checkin(st_arr_in["stay_id"], rm_101, "Arrival CheckedIn", "079203008801")
+        do_checkin(st_dep_due["stay_id"], rm_102, "Departure Due", "079203008802")
+        assert (
+            svc.client.post(
+                f"/api/v1/stays/{st_dep_due['stay_id']}/folio-items",
+                json={"item_type": "EXTRA_CHARGE", "description": "Minibar", "amount": 250_000},
+            ).status_code
+            == 200
+        )
+
+        do_checkin(st_dep_done["stay_id"], rm_201, "Departure Done", "079203008803")
+        assert svc.client.post(f"/api/v1/stays/{st_dep_done['stay_id']}/check-out", json={"waive_late_fee": True}).status_code == 200
+        assert (
+            svc.client.post(
+                f"/api/v1/internal/stays/by-booking/{bk_cancel}/invalidate",
+                headers=INTERNAL_HEADERS,
+                json={"reason_status": "CANCELLED"},
+            ).status_code
+            == 200
+        )
+
+        rooms_payload = [
+            {"physical_room_id": str(rm_101), "room_type_id": str(rt_deluxe), "room_type_name": "Deluxe King", "room_number": "101", "floor": 1, "status": "OCCUPIED"},
+            {"physical_room_id": str(rm_102), "room_type_id": str(rt_deluxe), "room_type_name": "Deluxe King", "room_number": "102", "floor": 1, "status": "OCCUPIED"},
+            {"physical_room_id": str(rm_201), "room_type_id": str(rt_suite), "room_type_name": "Suite", "room_number": "201", "floor": 2, "status": "CLEANING"},
+            {"physical_room_id": str(rm_202), "room_type_id": str(rt_suite), "room_type_name": "Suite", "room_number": "202", "floor": 2, "status": "AVAILABLE"},
+        ]
+
+        seen_hotel_ids = []
+
+        def fake_rooms(hid):
+            seen_hotel_ids.append(hid)
+            return rooms_payload
+
+        def fake_bookings(_hid, start_date=None, end_date=None):
+            if start_date is not None and end_date is not None:
+                return [
+                    b
+                    for b in bookings_payload
+                    if date.fromisoformat(b["check_in_date"]) < end_date
+                    and date.fromisoformat(b["check_out_date"]) > start_date
+                ]
+            return bookings_payload
+
+        monkeypatch.setattr(svc.services, "list_hotel_physical_rooms_internal", fake_rooms)
+        monkeypatch.setattr(svc.services, "list_hotel_bookings_internal", fake_bookings)
+
+        # BR-15: spoofed ?hotel_id=<other_hotel_id> is ignored for HOTEL_STAFF.
+        resp = svc.client.get(f"/api/v1/staff/daily-operations?hotel_id={other_hotel_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["hotel_id"] == str(hotel_id)
+        assert seen_hotel_ids[-1] == hotel_id
+        assert data["date"] == today_vn.isoformat()
+        assert data["today"] == today_vn.isoformat()
+
+        assert data["arrivals"]["total"] == 2
+        assert data["arrivals"]["pending_checkin_count"] == 1
+        assert data["arrivals"]["checked_in_count"] == 1
+        arr_codes = [i["booking_code"] for i in data["arrivals"]["items"]]
+        assert arr_codes == ["BK-AWAIT", "BK-AIN"]
+        assert data["arrivals"]["items"][0]["room_number"] is None
+        assert data["arrivals"]["items"][0]["room_type_name"] == "Suite"
+
+        assert data["departures"]["total"] == 2
+        assert data["departures"]["due_out_count"] == 1
+        assert data["departures"]["checked_out_count"] == 1
+        dep_codes = [i["booking_code"] for i in data["departures"]["items"]]
+        assert dep_codes == ["BK-DDUE", "BK-DDONE"]
+        assert data["departures"]["items"][0]["folio_balance_due"] == 250_000
+
+        assert data["in_house_count"] == 2
+        assert data["room_counts"] == {
+            "total_rooms": 4,
+            "available_rooms": 1,
+            "occupied_rooms": 2,
+            "cleaning_rooms": 1,
+            "maintenance_rooms": 0,
+            "occupancy_pct": 50.0,
+        }
+
+        # Filter by tomorrow: scheduled movements update, while live room occupancy stays 50.0%.
+        resp_tmrw = svc.client.get(f"/api/v1/staff/daily-operations?date={tomorrow.isoformat()}")
+        assert resp_tmrw.status_code == 200
+        tmrw = resp_tmrw.json()
+        assert tmrw["date"] == tomorrow.isoformat()
+        assert tmrw["arrivals"]["total"] == 1
+        assert tmrw["arrivals"]["items"][0]["booking_code"] == "BK-TMRW"
+        assert tmrw["departures"]["total"] == 1  # BK-AIN is CHECKED_IN and due out tomorrow (BK-AWAIT is still WAITING)
+        assert tmrw["departures"]["items"][0]["booking_code"] == "BK-AIN"
+        assert tmrw["room_counts"]["occupancy_pct"] == 50.0

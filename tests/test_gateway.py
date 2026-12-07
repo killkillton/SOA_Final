@@ -40,6 +40,7 @@ def test_gateway_routing_internal_block_and_rate_limit(load_service, monkeypatch
             ("/api/v1/staff/residency-export/preview", "http://checkin-stay-service:8005/api/v1/staff/residency-export/preview"),
             ("/api/v1/staff/residency-export/history", "http://checkin-stay-service:8005/api/v1/staff/residency-export/history"),
             ("/api/v1/staff/guest-profiles", "http://checkin-stay-service:8005/api/v1/staff/guest-profiles"),
+            ("/api/v1/staff/daily-operations", "http://checkin-stay-service:8005/api/v1/staff/daily-operations"),
             ("/api/v1/partner/services", "http://room-inventory-service:8002/api/v1/partner/services"),
             ("/api/v1/partner/services/123", "http://room-inventory-service:8002/api/v1/partner/services/123"),
             ("/api/v1/staff/services", "http://room-inventory-service:8002/api/v1/staff/services"),

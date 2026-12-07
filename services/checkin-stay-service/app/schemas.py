@@ -359,3 +359,52 @@ class GuestProfileDirectoryResponse(BaseModel):
     hotel_id: uuid.UUID
     total_profiles: int
     profiles: list[GuestProfileDirectoryItem] = []
+
+
+class DailyMovementItem(BaseModel):
+    stay_id: uuid.UUID
+    booking_id: uuid.UUID
+    booking_code: str
+    guest_name: str
+    guest_phone: str | None = None
+    room_type_name: str | None = None
+    room_number: str | None = None
+    check_in_date: date
+    check_out_date: date
+    stay_status: StayStatus
+    booking_status: str | None = None
+    folio_balance_due: int = 0
+    voucher_qr_code: str | None = None
+
+
+class DailyArrivalsSection(BaseModel):
+    total: int
+    pending_checkin_count: int
+    checked_in_count: int
+    items: list[DailyMovementItem] = []
+
+
+class DailyDeparturesSection(BaseModel):
+    total: int
+    due_out_count: int
+    checked_out_count: int
+    items: list[DailyMovementItem] = []
+
+
+class DailyRoomCounts(BaseModel):
+    total_rooms: int
+    available_rooms: int
+    occupied_rooms: int
+    cleaning_rooms: int
+    maintenance_rooms: int
+    occupancy_pct: float
+
+
+class DailyOperationsResponse(BaseModel):
+    hotel_id: uuid.UUID
+    date: date
+    today: date
+    arrivals: DailyArrivalsSection
+    departures: DailyDeparturesSection
+    in_house_count: int
+    room_counts: DailyRoomCounts

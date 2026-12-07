@@ -14,6 +14,7 @@ from app.config import Settings
 from app.models import Payment, PaymentGateway, Refund
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+VNPAY_SANDBOX_TXN_RE = re.compile(r"^VNP\d{14}[0-9A-F]{6}$")
 
 
 @dataclass
@@ -150,7 +151,10 @@ def initiate_gateway_payment(
 
     tmn_code = settings.effective_vnp_tmn_code
     hash_secret = settings.effective_vnp_hash_secret
-    if payment.gateway == PaymentGateway.VNPAY and tmn_code and hash_secret:
+    is_real_vnpay_sandbox_txn = bool(
+        payment.gateway_txn_id and VNPAY_SANDBOX_TXN_RE.match(payment.gateway_txn_id)
+    )
+    if payment.gateway == PaymentGateway.VNPAY and tmn_code and hash_secret and is_real_vnpay_sandbox_txn:
         payment_url = build_vnpay_payment_url(
             tmn_code=tmn_code,
             hash_secret=hash_secret,
@@ -242,7 +246,10 @@ def execute_gateway_refund(
 
     tmn_code = settings.effective_vnp_tmn_code
     hash_secret = settings.effective_vnp_hash_secret
-    if payment.gateway == PaymentGateway.VNPAY and tmn_code and hash_secret:
+    is_real_vnpay_sandbox_txn = bool(
+        payment.gateway_txn_id and VNPAY_SANDBOX_TXN_RE.match(payment.gateway_txn_id)
+    )
+    if payment.gateway == PaymentGateway.VNPAY and tmn_code and hash_secret and is_real_vnpay_sandbox_txn:
         now_vn = datetime.now(VN_TZ)
         req_id = uuid.uuid4().hex[:16]
         txn_ref = payment.gateway_txn_id or payment.payment_id.hex[:12]

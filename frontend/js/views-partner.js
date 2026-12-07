@@ -605,7 +605,9 @@
     }
 
     const kpiSlot = el("div", { className: "kpi-grid" });
+    const opsSlot = el("div", { className: "card", style: "margin-bottom:16px" });
     container.appendChild(kpiSlot);
+    container.appendChild(opsSlot);
     apiRequest("GET", `/api/v1/reports/hotels/${hotel.hotel_id}/revenue`, { silentError: true })
       .then((rep) => {
         kpiSlot.replaceChildren(
@@ -622,6 +624,76 @@
         );
       })
       .catch(() => {});
+
+    apiRequest("GET", `/api/v1/staff/daily-operations?hotel_id=${encodeURIComponent(hotel.hotel_id)}`, { silentError: true })
+      .then((ops) => {
+        const arr = ops.arrivals || {};
+        const dep = ops.departures || {};
+        const rc = ops.room_counts || {};
+        opsSlot.replaceChildren(
+          el(
+            "div",
+            { className: "card-header" },
+            el(
+              "div",
+              {},
+              el("h2", { className: "card-title", text: `Today's Operations (${ops.date})` }),
+              el("p", { className: "muted", text: "Live room occupancy alongside today's scheduled arrivals and departures." })
+            ),
+            el(
+              "div",
+              { className: "row-gap-sm" },
+              el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                text: "Open Front Desk",
+                onClick: () => window.StayAppShell?.navigate?.("staff"),
+              }),
+              el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                text: "Room Rack & Floor Map",
+                onClick: () => window.StayAppShell?.navigate?.("rack"),
+              })
+            )
+          ),
+          el(
+            "div",
+            { className: "kpi-grid" },
+            el(
+              "div",
+              { className: "kpi-card" },
+              el("div", { className: "kpi-label", text: "Arrivals Today" }),
+              el("div", { className: "kpi-value", text: String(arr.total ?? 0) }),
+              el("div", { className: "kpi-sub", text: `Pending: ${arr.pending_checkin_count ?? 0} | Checked In: ${arr.checked_in_count ?? 0}` })
+            ),
+            el(
+              "div",
+              { className: "kpi-card" },
+              el("div", { className: "kpi-label", text: "Departures Today" }),
+              el("div", { className: "kpi-value", text: String(dep.total ?? 0) }),
+              el("div", { className: "kpi-sub", text: `Due Out: ${dep.due_out_count ?? 0} | Checked Out: ${dep.checked_out_count ?? 0}` })
+            ),
+            el(
+              "div",
+              { className: "kpi-card" },
+              el("div", { className: "kpi-label", text: "In-House (Live)" }),
+              el("div", { className: "kpi-value", text: String(ops.in_house_count ?? 0) }),
+              el("div", { className: "kpi-sub", text: `Occupied: ${rc.occupied_rooms ?? 0} / ${rc.total_rooms ?? 0} rooms` })
+            ),
+            el(
+              "div",
+              { className: "kpi-card" },
+              el("div", { className: "kpi-label", text: "Occupancy % (Live)" }),
+              el("div", { className: "kpi-value", text: `${rc.occupancy_pct ?? 0}%` }),
+              el("div", { className: "kpi-sub", text: `Avail: ${rc.available_rooms ?? 0} · Clean: ${rc.cleaning_rooms ?? 0} · Maint: ${rc.maintenance_rooms ?? 0}` })
+            )
+          )
+        );
+      })
+      .catch(() => {
+        opsSlot.remove();
+      });
 
     const subtabBar = el("div", { className: "subtabs" });
     const tabContent = el("div");

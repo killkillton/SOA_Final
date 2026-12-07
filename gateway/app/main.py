@@ -44,6 +44,7 @@ ROUTE_PREFIXES: list[tuple[str, str]] = [
     ("/api/v1/staff/room-rack", "stay_service_url"),
     ("/api/v1/staff/residency-export", "stay_service_url"),
     ("/api/v1/staff/guest-profiles", "stay_service_url"),
+    ("/api/v1/staff/daily-operations", "stay_service_url"),
     ("/api/v1/partner/services", "room_service_url"),
     ("/api/v1/staff/services", "room_service_url"),
     ("/api/v1/staff", "auth_service_url"),

@@ -52,6 +52,11 @@ from app.schemas import (
     ActiveStaySummary,
     CheckOutRequest,
     CheckoutPreviewResponse,
+    DailyArrivalsSection,
+    DailyDeparturesSection,
+    DailyMovementItem,
+    DailyOperationsResponse,
+    DailyRoomCounts,
     FloorGroup,
     FloorMapResponse,
     FloorMapRoom,
@@ -1797,3 +1802,123 @@ def list_staff_guest_profiles(
         reverse=True,
     )
     return GuestProfileDirectoryResponse(hotel_id=hotel_id, total_profiles=len(items), profiles=items)
+
+
+def get_staff_daily_operations(
+    db: Session,
+    actor: AuthUser,
+    target_date: date | None = None,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> DailyOperationsResponse:
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    today_vn = datetime.now(VN_TZ).date()
+    eff_date = target_date or today_vn
+
+    rooms = list_hotel_physical_rooms_internal(hotel_id)
+    # Use [eff_date - 1, eff_date + 1) because booking-service filters with check_out_date > start_date.
+    bookings = list_hotel_bookings_internal(
+        hotel_id,
+        start_date=eff_date - timedelta(days=1),
+        end_date=eff_date + timedelta(days=1),
+    )
+    bookings_by_id = {str(b["booking_id"]): b for b in bookings}
+
+    stays = list(db.scalars(select(Stay).where(Stay.hotel_id == hotel_id).order_by(Stay.created_at.desc())))
+    summary = _compute_staff_ops_summary(eff_date, rooms, stays, bookings_by_id)
+    guest_names = _primary_guest_names_by_stay(db, [s.stay_id for s in stays])
+
+    room_by_id = {str(r["physical_room_id"]): r for r in rooms}
+    room_type_name_by_id = {
+        str(r["room_type_id"]): r.get("room_type_name")
+        for r in rooms
+        if r.get("room_type_id")
+    }
+
+    arrival_items: list[DailyMovementItem] = []
+    departure_items: list[DailyMovementItem] = []
+
+    for s in stays:
+        if s.status in (StayStatus.CANCELLED, StayStatus.NO_SHOW):
+            continue
+        bk = bookings_by_id.get(str(s.booking_id))
+        if not bk or bk.get("status") in INACTIVE_RACK_BOOKING_STATUSES:
+            continue
+
+        ci = _parse_iso_date(bk.get("check_in_date"))
+        co = _parse_iso_date(bk.get("check_out_date"))
+        if ci is None or co is None:
+            continue
+
+        is_arrival = ci == eff_date and s.status in (StayStatus.WAITING, StayStatus.CHECKED_IN)
+        is_departure = co == eff_date and s.status in (StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT)
+        if not is_arrival and not is_departure:
+            continue
+
+        room_info = room_by_id.get(str(s.current_physical_room_id)) if s.current_physical_room_id else None
+        if room_info is not None:
+            room_number = room_info.get("room_number")
+            room_type_name = room_info.get("room_type_name")
+        else:
+            room_number = None
+            room_type_name = None
+            for bk_item in bk.get("items", []):
+                if str(bk_item.get("item_id")) == str(s.booking_item_id):
+                    rt_id = bk_item.get("room_type_id")
+                    if rt_id:
+                        room_type_name = room_type_name_by_id.get(str(rt_id))
+                    break
+
+        movement_item = DailyMovementItem(
+            stay_id=s.stay_id,
+            booking_id=s.booking_id,
+            booking_code=bk.get("booking_code") or str(s.booking_id)[:8],
+            guest_name=guest_names.get(s.stay_id) or bk.get("primary_guest_name") or "Guest",
+            guest_phone=bk.get("primary_guest_phone"),
+            room_type_name=room_type_name,
+            room_number=room_number,
+            check_in_date=ci,
+            check_out_date=co,
+            stay_status=s.status,
+            booking_status=bk.get("status"),
+            folio_balance_due=s.folio_balance_due,
+            voucher_qr_code=s.voucher_qr_code,
+        )
+        if is_arrival:
+            arrival_items.append(movement_item)
+        if is_departure:
+            departure_items.append(movement_item)
+
+    arrival_items.sort(key=lambda item: (0 if item.stay_status == StayStatus.WAITING else 1, item.booking_code))
+    departure_items.sort(key=lambda item: (0 if item.stay_status == StayStatus.CHECKED_IN else 1, item.booking_code))
+
+    pending_checkin_count = sum(1 for item in arrival_items if item.stay_status == StayStatus.WAITING)
+    checked_in_count = sum(1 for item in arrival_items if item.stay_status == StayStatus.CHECKED_IN)
+    due_out_count = sum(1 for item in departure_items if item.stay_status == StayStatus.CHECKED_IN)
+    checked_out_count = sum(1 for item in departure_items if item.stay_status == StayStatus.CHECKED_OUT)
+
+    return DailyOperationsResponse(
+        hotel_id=hotel_id,
+        date=eff_date,
+        today=today_vn,
+        arrivals=DailyArrivalsSection(
+            total=len(arrival_items),
+            pending_checkin_count=pending_checkin_count,
+            checked_in_count=checked_in_count,
+            items=arrival_items,
+        ),
+        departures=DailyDeparturesSection(
+            total=len(departure_items),
+            due_out_count=due_out_count,
+            checked_out_count=checked_out_count,
+            items=departure_items,
+        ),
+        in_house_count=summary.in_house_count,
+        room_counts=DailyRoomCounts(
+            total_rooms=summary.total_rooms,
+            available_rooms=summary.available_rooms,
+            occupied_rooms=summary.occupied_rooms,
+            cleaning_rooms=summary.cleaning_rooms,
+            maintenance_rooms=summary.maintenance_rooms,
+            occupancy_pct=summary.occupancy_pct,
+        ),
+    )

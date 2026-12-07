@@ -259,6 +259,7 @@ def test_cancel_penalty_deposit_cap_and_checked_in_block(load_service, monkeypat
         assert preview["scheduled_penalty_amount"] == 500_000
         assert preview["retained_penalty_amount"] == 300_000
         assert preview["refund_amount"] == 0
+        assert preview["free_cancel_deadline"] is not None
 
         # If stay is CHECKED_IN, cancel preview and cancel must both block!
         mocks["stays_by_booking"][bid] = [{"status": "CHECKED_IN"}]
@@ -402,3 +403,50 @@ def test_modify_price_diff_and_noshow_partial_release_and_auto_cutoff(load_servi
         )
         assert internal_hotel_bks.status_code == 200
         assert len(internal_hotel_bks.json()) >= 2
+
+
+def test_cancel_non_blocking_mq_and_rejected_statuses(load_service, monkeypatch):
+    with load_service("services/reservation-booking-service") as svc:
+        mocks = _setup_booking_mocks(svc, monkeypatch)
+        hotel_id = uuid.uuid4()
+        customer = svc.set_actor(role="CUSTOMER", email="nb@example.com")
+        checkin = date.today() + timedelta(days=5)
+        checkout = checkin + timedelta(days=1)
+
+        b = svc.client.post(
+            "/api/v1/bookings",
+            headers={"Idempotency-Key": "idem-nb-cancel"},
+            json={
+                "hotel_id": str(hotel_id),
+                "check_in_date": checkin.isoformat(),
+                "check_out_date": checkout.isoformat(),
+                "primary_guest_name": "NB Guest",
+                "primary_guest_phone": "0905556666",
+                "items": [{"room_type_id": str(uuid.uuid4()), "rate_plan_id": str(uuid.uuid4()), "rooms_count": 1, "num_adults": 1}],
+            },
+        ).json()
+        bid = b["booking_id"]
+        svc.client.post(
+            f"/api/v1/internal/bookings/{bid}/mark-paid",
+            headers=INTERNAL_HEADERS,
+            json={"paid_amount": 1_000_000, "payment_id": str(uuid.uuid4())},
+        )
+
+        otp_code = svc.client.post(f"/api/v1/bookings/{bid}/otp", json={"purpose": "CANCEL"}).json()["dev_otp_code"]
+
+        # Simulate transient RabbitMQ outage during cancellation notification publishing.
+        def broken_mq(*_args, **_kwargs):
+            raise RuntimeError("RabbitMQ connection lost")
+
+        monkeypatch.setattr(svc.services, "publish_booking_event", broken_mq)
+        monkeypatch.setattr(svc.services, "publish_email_event", broken_mq)
+
+        res = svc.client.post(f"/api/v1/bookings/{bid}/cancel", json={"otp_code": otp_code, "reason": "Change of plans"})
+        assert res.status_code == 200
+        assert res.json()["status"] == "CANCELLED"
+        assert res.json()["refunded_amount"] == 1_000_000
+        assert customer.user_id is not None
+
+        # Cancelling an already CANCELLED booking must be rejected cleanly (409).
+        res2 = svc.client.post(f"/api/v1/bookings/{bid}/cancel", json={"otp_code": otp_code})
+        assert res2.status_code == 409

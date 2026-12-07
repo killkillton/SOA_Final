@@ -24,6 +24,9 @@
   let residencyIncludeDeclared = false;
   let residencyFormat = "csv";
   let guestSearchQuery = "";
+  let dailyOpsDate = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+  let dailyOpsTab = "arrivals";
+  let dailyOpsExpanded = true;
 
   async function loadHotelRoomCatalog(hotelId) {
     if (!hotelId) return { roomTypes: [], physicalRooms: [], ratePlansByRt: {} };
@@ -823,6 +826,221 @@
       const stay = await apiRequest("GET", `/api/v1/stays/by-qr/${encodeURIComponent(qrInput.value.trim())}`);
       openStayDrawer(stay.stay_id, bookingMap, () => renderFrontDeskView(root));
     };
+
+    const dailyOpsSlot = el("div", { className: "card", style: "margin-bottom:16px" }, el("p", { className: "muted", text: "Loading daily operations..." }));
+    container.appendChild(dailyOpsSlot);
+
+    async function loadDailyOps() {
+      const qs = new URLSearchParams();
+      if (dailyOpsDate) qs.set("date", dailyOpsDate);
+      if (selectedHotelId) qs.set("hotel_id", selectedHotelId);
+      const ops = await apiRequest("GET", `/api/v1/staff/daily-operations?${qs.toString()}`, { silentError: true }).catch(() => null);
+      if (!ops) {
+        dailyOpsSlot.replaceChildren(el("p", { className: "muted", text: "Daily operations summary is unavailable for this property." }));
+        return;
+      }
+
+      const dateInput = el("input", { type: "date", value: ops.date || dailyOpsDate, style: "width:auto" });
+      dateInput.addEventListener("change", () => {
+        if (dateInput.value) {
+          dailyOpsDate = dateInput.value;
+          loadDailyOps();
+        }
+      });
+
+      const todayBtn = el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-sm",
+        text: "Today",
+        onClick: () => {
+          dailyOpsDate = ops.today || new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+          loadDailyOps();
+        },
+      });
+
+      const rackBtn = el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-sm",
+        text: "Room Rack & Floor Map",
+        onClick: () => window.StayAppShell?.navigate?.("rack"),
+      });
+
+      const isOtherDate = ops.date && ops.today && ops.date !== ops.today;
+      const rc = ops.room_counts || {};
+      const arr = ops.arrivals || { total: 0, pending_checkin_count: 0, checked_in_count: 0, items: [] };
+      const dep = ops.departures || { total: 0, due_out_count: 0, checked_out_count: 0, items: [] };
+      const activeItems = dailyOpsTab === "departures" ? (dep.items || []) : (arr.items || []);
+
+      const listBody = !dailyOpsExpanded
+        ? null
+        : activeItems.length
+        ? el(
+            "div",
+            { className: "table-wrap", style: "margin-top:10px" },
+            el(
+              "table",
+              {},
+              el(
+                "thead",
+                {},
+                el(
+                  "tr",
+                  {},
+                  el("th", { text: "Booking" }),
+                  el("th", { text: "Guest" }),
+                  el("th", { text: "Room" }),
+                  el("th", { text: "Status" }),
+                  el("th", { text: "Folio Due" }),
+                  el("th", { text: "Action" })
+                )
+              ),
+              el(
+                "tbody",
+                {},
+                activeItems.map((item) => {
+                  const roomLabel = item.room_number ? `Room ${item.room_number}` : "Unassigned";
+                  const roomTypeLabel = item.room_type_name || "-";
+                  const actionLabel =
+                    item.stay_status === "WAITING"
+                      ? "Check-In"
+                      : item.stay_status === "CHECKED_IN"
+                      ? "Check-Out / Folio"
+                      : "View Stay";
+                  return el(
+                    "tr",
+                    {},
+                    el(
+                      "td",
+                      {},
+                      el("strong", { text: item.booking_code }),
+                      el("div", { className: "muted", text: `${item.check_in_date} -> ${item.check_out_date}` })
+                    ),
+                    el(
+                      "td",
+                      {},
+                      el("div", { text: item.guest_name || "-" }),
+                      item.guest_phone ? el("div", { className: "muted", text: item.guest_phone }) : null
+                    ),
+                    el(
+                      "td",
+                      {},
+                      el("strong", { text: roomLabel }),
+                      el("div", { className: "muted", text: roomTypeLabel })
+                    ),
+                    el("td", {}, badge(item.stay_status)),
+                    el("td", { text: formatVnd(item.folio_balance_due || 0) }),
+                    el(
+                      "td",
+                      {},
+                      el("button", {
+                        type: "button",
+                        className: item.stay_status === "CHECKED_OUT" ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+                        text: actionLabel,
+                        onClick: () => openStayDrawer(item.stay_id, bookingMap, () => renderFrontDeskView(root)),
+                      })
+                    )
+                  );
+                })
+              )
+            )
+          )
+        : el("p", {
+            className: "muted",
+            style: "margin-top:10px",
+            text: dailyOpsTab === "departures" ? "No departures scheduled for this date." : "No arrivals scheduled for this date.",
+          });
+
+      dailyOpsSlot.replaceChildren(
+        el(
+          "div",
+          { className: "card-header" },
+          el(
+            "div",
+            {},
+            el("h2", { className: "card-title", text: "Daily Arrivals, Departures & Occupancy" }),
+            el("p", {
+              className: "muted",
+              text: isOtherDate
+                ? `In-House & Occupancy reflect current live room status; Arrivals & Departures filter by ${ops.date}.`
+                : `Live room status alongside scheduled arrivals and departures for ${ops.date}.`,
+            })
+          ),
+          el("div", { className: "row-gap-sm" }, dateInput, todayBtn, rackBtn)
+        ),
+        el(
+          "div",
+          { className: "kpi-grid", style: "margin-bottom:12px" },
+          el(
+            "div",
+            { className: "kpi-card" },
+            el("div", { className: "kpi-label", text: "Arrivals" }),
+            el("div", { className: "kpi-value", text: String(arr.total ?? 0) }),
+            el("div", { className: "kpi-sub", text: `Pending: ${arr.pending_checkin_count ?? 0} | Checked In: ${arr.checked_in_count ?? 0}` })
+          ),
+          el(
+            "div",
+            { className: "kpi-card" },
+            el("div", { className: "kpi-label", text: "Departures" }),
+            el("div", { className: "kpi-value", text: String(dep.total ?? 0) }),
+            el("div", { className: "kpi-sub", text: `Due Out: ${dep.due_out_count ?? 0} | Checked Out: ${dep.checked_out_count ?? 0}` })
+          ),
+          el(
+            "div",
+            { className: "kpi-card" },
+            el("div", { className: "kpi-label", text: "In-House (Live)" }),
+            el("div", { className: "kpi-value", text: String(ops.in_house_count ?? 0) }),
+            el("div", { className: "kpi-sub", text: `Occupied: ${rc.occupied_rooms ?? 0} / ${rc.total_rooms ?? 0} rooms` })
+          ),
+          el(
+            "div",
+            { className: "kpi-card" },
+            el("div", { className: "kpi-label", text: "Occupancy % (Live)" }),
+            el("div", { className: "kpi-value", text: `${rc.occupancy_pct ?? 0}%` }),
+            el("div", { className: "kpi-sub", text: `Avail: ${rc.available_rooms ?? 0} · Clean: ${rc.cleaning_rooms ?? 0} · Maint: ${rc.maintenance_rooms ?? 0}` })
+          )
+        ),
+        el(
+          "div",
+          { className: "row-between" },
+          el(
+            "div",
+            { className: "chip-row" },
+            el("button", {
+              type: "button",
+              className: `chip ${dailyOpsTab === "arrivals" ? "active" : ""}`,
+              text: `Arrivals (${arr.total ?? 0})`,
+              onClick: () => {
+                dailyOpsTab = "arrivals";
+                dailyOpsExpanded = true;
+                loadDailyOps();
+              },
+            }),
+            el("button", {
+              type: "button",
+              className: `chip ${dailyOpsTab === "departures" ? "active" : ""}`,
+              text: `Departures (${dep.total ?? 0})`,
+              onClick: () => {
+                dailyOpsTab = "departures";
+                dailyOpsExpanded = true;
+                loadDailyOps();
+              },
+            })
+          ),
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            text: dailyOpsExpanded ? "Hide List" : "Show List",
+            onClick: () => {
+              dailyOpsExpanded = !dailyOpsExpanded;
+              loadDailyOps();
+            },
+          })
+        ),
+        listBody
+      );
+    }
+
+    loadDailyOps();
 
     const subtabBar = el("div", { className: "subtabs" });
     const tabContent = el("div");

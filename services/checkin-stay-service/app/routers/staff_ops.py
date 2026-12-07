@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import ResidencyExportLog
 from app.schemas import (
+    DailyOperationsResponse,
     FloorMapResponse,
     GuestProfileDirectoryResponse,
     ResidencyExportLogResponse,
@@ -16,6 +17,7 @@ from app.schemas import (
 from app.security import AuthUser, require_roles
 from app.services import (
     generate_residency_export,
+    get_staff_daily_operations,
     get_staff_floor_map,
     get_staff_room_rack,
     list_residency_export_history,
@@ -123,5 +125,20 @@ def staff_guest_profiles_endpoint(
         db,
         actor,
         search=search,
+        requested_hotel_id=hotel_id,
+    )
+
+
+@router.get("/daily-operations", response_model=DailyOperationsResponse)
+def staff_daily_operations_endpoint(
+    target_date: date | None = Query(default=None, alias="date"),
+    hotel_id: uuid.UUID | None = None,
+    actor: AuthUser = Depends(staff_dep),
+    db: Session = Depends(get_db),
+) -> DailyOperationsResponse:
+    return get_staff_daily_operations(
+        db,
+        actor,
+        target_date=target_date,
         requested_hotel_id=hotel_id,
     )

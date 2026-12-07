@@ -1,3 +1,4 @@
+import logging
 import secrets
 import string
 import uuid
@@ -49,6 +50,7 @@ from app.schemas import (
 from app.security import AuthUser
 
 VN_TZ = timezone(timedelta(hours=7))
+logger = logging.getLogger(__name__)
 
 ALLOWED_BOOKING_TRANSITIONS: dict[BookingStatus, set[BookingStatus]] = {
     BookingStatus.PENDING_PAYMENT: {
@@ -675,26 +677,35 @@ def _calculate_cancellation_breakdown(
     items: list[BookingItem],
     now_vn: datetime | None = None,
 ) -> tuple[int, int, int, bool, list[CancelItemBreakdown]]:
-    if booking.status == BookingStatus.PENDING_PAYMENT or booking.paid_amount <= 0:
+    ref_vn = now_vn.astimezone(VN_TZ) if now_vn is not None else datetime.now(VN_TZ)
+    item_totals = _allocate_item_totals(booking, items)
+    if booking.status == BookingStatus.PENDING_PAYMENT or int(booking.paid_amount) <= 0:
         breakdowns = []
-        item_totals = _allocate_item_totals(booking, items)
         for item, item_total in zip(items, item_totals, strict=True):
             policy = item.policy_snapshot_json or {}
+            is_refundable = bool(policy.get("is_refundable", True))
+            free_cancel_hours = policy.get("free_cancel_hours")
+            checkin_time = _parse_hhmm(str(policy.get("check_in_time") or "14:00"), time(14, 0))
+            checkin_dt = datetime.combine(booking.check_in_date, checkin_time, tzinfo=VN_TZ)
+            deadline = (
+                checkin_dt - timedelta(hours=int(free_cancel_hours))
+                if is_refundable and free_cancel_hours is not None
+                else None
+            )
             breakdowns.append(
                 CancelItemBreakdown(
                     item_id=item.item_id,
                     room_type_id=item.room_type_id,
-                    item_total=item_total,
-                    is_refundable=bool(policy.get("is_refundable", True)),
-                    free_cancel_hours=policy.get("free_cancel_hours"),
+                    item_total=int(item_total),
+                    is_refundable=is_refundable,
+                    free_cancel_hours=int(free_cancel_hours) if free_cancel_hours is not None else None,
+                    free_cancel_deadline=deadline,
                     penalty_rate=Decimal("0.0000"),
                     penalty_amount=0,
                 )
             )
         return 0, 0, 0, True, breakdowns
 
-    ref_vn = now_vn.astimezone(VN_TZ) if now_vn is not None else datetime.now(VN_TZ)
-    item_totals = _allocate_item_totals(booking, items)
     breakdowns: list[CancelItemBreakdown] = []
 
     for item, item_total in zip(items, item_totals, strict=True):
@@ -703,33 +714,38 @@ def _calculate_cancellation_breakdown(
         free_cancel_hours = policy.get("free_cancel_hours")
         checkin_time = _parse_hhmm(str(policy.get("check_in_time") or "14:00"), time(14, 0))
         checkin_dt = datetime.combine(booking.check_in_date, checkin_time, tzinfo=VN_TZ)
-        hours_until = (checkin_dt - ref_vn).total_seconds() / 3600.0
+        deadline = (
+            checkin_dt - timedelta(hours=int(free_cancel_hours))
+            if is_refundable and free_cancel_hours is not None
+            else None
+        )
 
         if not is_refundable:
             penalty_rate = Decimal("1.0000")
-            penalty_amount = item_total
-        elif free_cancel_hours is None or hours_until >= int(free_cancel_hours):
+            penalty_amount = int(item_total)
+        elif deadline is None or ref_vn <= deadline:
             penalty_rate = Decimal("0.0000")
             penalty_amount = 0
         else:
             penalty_rate = Decimal(str(policy.get("cancellation_penalty_rate", "0.5000")))
-            penalty_amount = _round_vnd(Decimal(item_total) * penalty_rate)
+            penalty_amount = _round_vnd(Decimal(int(item_total)) * penalty_rate)
 
         breakdowns.append(
             CancelItemBreakdown(
                 item_id=item.item_id,
                 room_type_id=item.room_type_id,
-                item_total=item_total,
+                item_total=int(item_total),
                 is_refundable=is_refundable,
                 free_cancel_hours=int(free_cancel_hours) if free_cancel_hours is not None else None,
+                free_cancel_deadline=deadline,
                 penalty_rate=penalty_rate,
-                penalty_amount=penalty_amount,
+                penalty_amount=int(penalty_amount),
             )
         )
 
-    scheduled_penalty = min(booking.total_amount, sum(b.penalty_amount for b in breakdowns))
-    retained_penalty = min(booking.paid_amount, scheduled_penalty)
-    refund_amount = max(0, booking.paid_amount - retained_penalty)
+    scheduled_penalty = min(int(booking.total_amount), sum(int(b.penalty_amount) for b in breakdowns))
+    retained_penalty = min(int(booking.paid_amount), scheduled_penalty)
+    refund_amount = max(0, int(booking.paid_amount) - retained_penalty)
     is_free = scheduled_penalty == 0
     return scheduled_penalty, retained_penalty, refund_amount, is_free, breakdowns
 
@@ -760,16 +776,24 @@ def preview_cancel_booking(
         can_cancel = False
         block_reason = "Guest has already checked in; please process Early Check-out at front desk"
 
+    deadlines = [b.free_cancel_deadline for b in breakdowns if b.free_cancel_deadline is not None]
+    overall_deadline = (
+        min(deadlines)
+        if breakdowns and all(b.is_refundable and b.free_cancel_deadline is not None for b in breakdowns)
+        else None
+    )
+
     return BookingCancelPreviewResponse(
         booking_id=booking.booking_id,
         booking_code=booking.booking_code,
         status=booking.status,
-        total_amount=booking.total_amount,
-        paid_amount=booking.paid_amount,
+        total_amount=int(booking.total_amount),
+        paid_amount=int(booking.paid_amount),
         scheduled_penalty_amount=scheduled_penalty,
         retained_penalty_amount=retained_penalty,
         refund_amount=refund_amount,
         is_free_cancel=is_free,
+        free_cancel_deadline=overall_deadline,
         can_cancel=can_cancel,
         block_reason=block_reason,
         item_breakdowns=breakdowns,
@@ -785,6 +809,15 @@ def cancel_booking(
 ) -> BookingResponse:
     booking = _get_booking_or_404(db, booking_id)
     _ensure_booking_access(booking, actor)
+    if booking.status not in (
+        BookingStatus.PENDING_PAYMENT,
+        BookingStatus.PARTIALLY_PAID,
+        BookingStatus.CONFIRMED,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Booking cannot be cancelled in status {booking.status.value}",
+        )
     _assert_transition(booking.status, BookingStatus.CANCELLED)
 
     if _any_stay_checked_in_or_out(booking.booking_id):
@@ -826,10 +859,13 @@ def cancel_booking(
         release_hold(hid)
 
     invalidate_stays_for_booking(booking.booking_id, "CANCELLED")
-    publish_booking_event(
-        "booking.cancelled",
-        {"booking_id": str(booking.booking_id), "reason_status": "CANCELLED"},
-    )
+    try:
+        publish_booking_event(
+            "booking.cancelled",
+            {"booking_id": str(booking.booking_id), "reason_status": "CANCELLED"},
+        )
+    except Exception as exc:
+        logger.warning("Non-blocking failure publishing booking.cancelled for %s: %s", booking.booking_id, exc)
 
     settlement = trigger_cancel_settlement(
         booking_id=booking.booking_id,
@@ -841,17 +877,22 @@ def cancel_booking(
     refund_status = settlement.get("refund_status") if settlement else None
 
     recipient = booking.primary_guest_email or actor.email
-    publish_email_event(
-        user_id=actor.user_id,
-        email_type="CANCELLATION",
-        recipient_email=recipient,
-        subject=f"Booking Cancelled - {booking.booking_code}",
-        body=(
-            f"Booking {booking.booking_code} is cancelled. "
-            f"Scheduled penalty: {scheduled_penalty} VND, Retained: {retained_penalty} VND, "
-            f"Refund amount: {refund_amount} VND."
-        ),
-    )
+    if recipient:
+        status_note = f" Refund status: {refund_status}." if refund_status else ""
+        try:
+            publish_email_event(
+                user_id=actor.user_id,
+                email_type="CANCELLATION",
+                recipient_email=recipient,
+                subject=f"Booking Cancelled - {booking.booking_code}",
+                body=(
+                    f"Booking {booking.booking_code} is cancelled. "
+                    f"Scheduled penalty: {scheduled_penalty} VND, Retained: {retained_penalty} VND, "
+                    f"Refund amount: {refund_amount} VND.{status_note}"
+                ),
+            )
+        except Exception as exc:
+            logger.warning("Non-blocking failure publishing cancellation email for %s: %s", booking.booking_id, exc)
     db.refresh(booking)
     return _build_booking_response(db, booking, refund_status=refund_status)
 

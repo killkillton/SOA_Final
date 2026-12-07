@@ -1,3 +1,4 @@
+import logging
 import secrets
 import uuid
 from datetime import datetime, time, timedelta, timezone
@@ -161,6 +162,27 @@ def _completed_refund_map(db: Session, payment_ids: list[uuid.UUID]) -> dict[uui
     return totals
 
 
+logger = logging.getLogger(__name__)
+
+
+def _safe_publish_refund_email(db: Session, refund: Refund) -> None:
+    try:
+        booking = get_booking(refund.booking_id)
+        if booking.get("primary_guest_email") and booking.get("customer_id"):
+            publish_email_event(
+                user_id=uuid.UUID(booking["customer_id"]),
+                email_type="REFUND",
+                recipient_email=booking["primary_guest_email"],
+                subject=f"Refund Completed - {booking.get('booking_code')}",
+                body=(
+                    f"Your refund of {int(refund.refund_amount)} VND (Ref: {refund.gateway_refund_id}) "
+                    f"has been completed."
+                ),
+            )
+    except Exception as exc:
+        logger.warning("Non-blocking failure publishing refund email for refund %s: %s", refund.refund_id, exc)
+
+
 def _execute_refund_with_retry(
     db: Session,
     payment: Payment,
@@ -170,15 +192,29 @@ def _execute_refund_with_retry(
     simulate_failure: bool = False,
     existing_refund: Refund | None = None,
 ) -> Refund:
-    if refund_amount <= 0:
+    amount_vnd = int(refund_amount)
+    if amount_vnd <= 0:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="refund_amount must be positive")
+
+    if existing_refund is not None and existing_refund.status == RefundStatus.COMPLETED:
+        return existing_refund
+
+    already_refunded = _completed_refund_map(db, [payment.payment_id]).get(payment.payment_id, 0)
+    if already_refunded + amount_vnd > int(payment.amount):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Refund amount ({amount_vnd} VND) exceeds remaining refundable balance "
+                f"({max(0, int(payment.amount) - already_refunded)} VND)"
+            ),
+        )
 
     if existing_refund is None:
         refund = Refund(
             payment_id=payment.payment_id,
             booking_id=payment.booking_id,
             gateway=payment.gateway,
-            refund_amount=refund_amount,
+            refund_amount=amount_vnd,
             reason=reason,
             status=RefundStatus.PROCESSING,
             retry_count=0,
@@ -216,7 +252,7 @@ def _execute_refund_with_retry(
         db.flush()
 
         refunded_total = _completed_refund_map(db, [payment.payment_id]).get(payment.payment_id, 0)
-        if refunded_total >= payment.amount:
+        if refunded_total >= int(payment.amount):
             payment.status = PaymentStatus.REFUNDED
     else:
         refund.status = RefundStatus.FAILED
@@ -775,6 +811,7 @@ def process_cancellation_settlement(
         db.scalars(
             select(VatInvoice).where(
                 VatInvoice.booking_id == booking_id,
+                VatInvoice.issuer_type == VatIssuerType.HOTEL_TO_CUSTOMER,
                 VatInvoice.status == VatInvoiceStatus.REGISTERED,
             )
         )
@@ -783,36 +820,100 @@ def process_cancellation_settlement(
     for inv in vat_invoices:
         inv.status = VatInvoiceStatus.VOID
         voided_ids.append(inv.invoice_id)
+        logger.info("Voided VAT invoice %s for cancelled booking %s (REGISTERED -> VOID)", inv.invoice_id, booking_id)
 
-    payments = list(
+    all_settled_payments = list(
         db.scalars(
             select(Payment)
-            .where(Payment.booking_id == booking_id, Payment.status == PaymentStatus.PAID)
+            .where(
+                Payment.booking_id == booking_id,
+                Payment.status.in_((PaymentStatus.PAID, PaymentStatus.REFUNDED)),
+            )
             .order_by(Payment.created_at.asc())
         )
     )
-    adj_comm, adj_payout = _rebalance_online_payment_splits(payments, payload.retained_penalty_amount)
+    existing_refunds = list(
+        db.scalars(
+            select(Refund)
+            .where(Refund.booking_id == booking_id)
+            .order_by(Refund.created_at.desc())
+        )
+    )
+
+    existing_completed = next((r for r in existing_refunds if r.status == RefundStatus.COMPLETED), None)
+    if existing_completed is not None:
+        if voided_ids:
+            db.commit()
+        adj_comm = sum(int(p.commission_amount) for p in all_settled_payments if p.gateway in ONLINE_GATEWAYS)
+        adj_payout = sum(int(p.hotel_payout_amount) for p in all_settled_payments if p.gateway in ONLINE_GATEWAYS)
+        return CancelSettlementResponse(
+            booking_id=booking_id,
+            refund_id=existing_completed.refund_id,
+            refund_status=existing_completed.status,
+            refund_amount=int(existing_completed.refund_amount),
+            adjusted_commission_amount=adj_comm,
+            adjusted_hotel_payout_amount=adj_payout,
+            voided_vat_invoice_ids=voided_ids,
+        )
+
+    req_refund = int(payload.refund_amount)
+    total_paid = sum(int(p.amount) for p in all_settled_payments)
+    total_completed_refunds = sum(int(r.refund_amount) for r in existing_refunds if r.status == RefundStatus.COMPLETED)
+    if req_refund > 0 and total_completed_refunds + req_refund > total_paid:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Refund amount ({req_refund} VND) exceeds total paid amount ({total_paid - total_completed_refunds} VND)",
+        )
+
+    paid_payments = [p for p in all_settled_payments if p.status == PaymentStatus.PAID]
+    adj_comm, adj_payout = _rebalance_online_payment_splits(paid_payments, int(payload.retained_penalty_amount))
     db.commit()
 
     refund_obj: Refund | None = None
-    if payload.refund_amount > 0 and payments:
-        target_payment = next(
-            (p for p in reversed(payments) if p.gateway in ONLINE_GATEWAYS),
-            payments[-1],
+    if req_refund > 0 and paid_payments:
+        existing_failed = next(
+            (r for r in existing_refunds if r.status == RefundStatus.FAILED and int(r.refund_amount) == req_refund),
+            None,
         )
-        refund_obj = _execute_refund_with_retry(
-            db,
-            target_payment,
-            payload.refund_amount,
-            payload.reason or "Booking cancellation refund",
-            simulate_failure=payload.simulate_gateway_failure,
-        )
+        if existing_failed is not None:
+            target_payment = next(
+                (p for p in paid_payments if p.payment_id == existing_failed.payment_id),
+                paid_payments[-1],
+            )
+            refund_obj = _execute_refund_with_retry(
+                db,
+                target_payment,
+                req_refund,
+                existing_failed.reason or payload.reason or "Booking cancellation refund",
+                simulate_failure=payload.simulate_gateway_failure,
+                existing_refund=existing_failed,
+            )
+        else:
+            completed_by_payment = _completed_refund_map(db, [p.payment_id for p in paid_payments])
+            target_payment = next(
+                (
+                    p
+                    for p in reversed(paid_payments)
+                    if p.gateway in ONLINE_GATEWAYS and int(p.amount) - completed_by_payment.get(p.payment_id, 0) >= req_refund
+                ),
+                next(
+                    (p for p in reversed(paid_payments) if p.gateway in ONLINE_GATEWAYS),
+                    paid_payments[-1],
+                ),
+            )
+            refund_obj = _execute_refund_with_retry(
+                db,
+                target_payment,
+                req_refund,
+                payload.reason or "Booking cancellation refund",
+                simulate_failure=payload.simulate_gateway_failure,
+            )
 
     return CancelSettlementResponse(
         booking_id=booking_id,
         refund_id=refund_obj.refund_id if refund_obj else None,
         refund_status=refund_obj.status if refund_obj else None,
-        refund_amount=refund_obj.refund_amount if refund_obj else 0,
+        refund_amount=int(refund_obj.refund_amount) if refund_obj else 0,
         adjusted_commission_amount=adj_comm,
         adjusted_hotel_payout_amount=adj_payout,
         voided_vat_invoice_ids=voided_ids,
@@ -914,7 +1015,7 @@ def admin_retry_refund(db: Session, refund_id: uuid.UUID, actor: AuthUser) -> Re
     if refund.reason and "[SIMULATE_GATEWAY_FAIL]" in refund.reason:
         refund.reason = refund.reason.replace("[SIMULATE_GATEWAY_FAIL]", "").strip()
 
-    return _execute_refund_with_retry(
+    retried = _execute_refund_with_retry(
         db,
         payment,
         refund.refund_amount,
@@ -922,6 +1023,9 @@ def admin_retry_refund(db: Session, refund_id: uuid.UUID, actor: AuthUser) -> Re
         actor_user_id=actor.user_id,
         existing_refund=refund,
     )
+    if retried.status == RefundStatus.COMPLETED:
+        _safe_publish_refund_email(db, retried)
+    return retried
 
 
 def admin_manual_complete_refund(
@@ -950,27 +1054,12 @@ def admin_manual_complete_refund(
 
     db.flush()
     refunded_total = _completed_refund_map(db, [payment.payment_id]).get(payment.payment_id, 0)
-    if refunded_total >= payment.amount:
+    if refunded_total >= int(payment.amount):
         payment.status = PaymentStatus.REFUNDED
     db.commit()
     db.refresh(refund)
 
-    try:
-        booking = get_booking(refund.booking_id)
-        if booking.get("primary_guest_email") and booking.get("customer_id"):
-            publish_email_event(
-                user_id=uuid.UUID(booking["customer_id"]),
-                email_type="REFUND",
-                recipient_email=booking["primary_guest_email"],
-                subject=f"Refund Completed - {booking.get('booking_code')}",
-                body=(
-                    f"Your refund of {refund.refund_amount} VND (Ref: {refund.gateway_refund_id}) "
-                    f"has been completed."
-                ),
-            )
-    except HTTPException:
-        pass
-
+    _safe_publish_refund_email(db, refund)
     return refund
 
 
@@ -982,8 +1071,11 @@ def register_vat_invoice_internal(db: Session, payload: InternalVatRegisterReque
         )
     )
     if existing is not None:
-        if existing.status == VatInvoiceStatus.ISSUED:
-            return existing
+        if existing.status in (VatInvoiceStatus.ISSUED, VatInvoiceStatus.VOID):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot modify VAT invoice in status {existing.status.value}",
+            )
         existing.buyer_name = payload.buyer_name
         existing.buyer_tax_code = payload.buyer_tax_code
         existing.buyer_address = payload.buyer_address

@@ -821,7 +821,8 @@
         const cancelled = await apiRequest("POST", `/api/v1/bookings/${booking.booking_id}/cancel`, {
           body: { otp_code: otpInput.value.trim(), reason: reasonInput.value.trim() || null },
         });
-        showToast(`Booking ${booking.booking_code} cancelled. Refund: ${formatVnd(cancelled.refunded_amount || 0)}.`, "success");
+        const statusPart = cancelled.refund_status ? ` (${cancelled.refund_status})` : "";
+        showToast(`Booking ${booking.booking_code} cancelled. Refund: ${formatVnd(cancelled.refunded_amount || 0)}${statusPart}.`, "success");
         closeModal();
         if (onDone) onDone();
       } finally {
@@ -864,6 +865,7 @@
         el("div", { className: "row-between" }, el("strong", { text: "Refund Preview" }), badge(preview.is_free_cancel ? "Free Cancel" : "Penalty Applies", preview.is_free_cancel ? "success" : "warning")),
         el("div", { className: "muted", style: "margin-top:6px", text: `Total: ${formatVnd(preview.total_amount)} | Paid: ${formatVnd(preview.paid_amount)}` }),
         el("div", { className: "muted", text: `Cancellation Fee (Retained): ${formatVnd(preview.retained_penalty_amount)} | Refund Amount: ${formatVnd(preview.refund_amount)}` }),
+        preview.free_cancel_deadline ? el("div", { className: "muted", text: `Free cancellation before: ${formatDateTime(preview.free_cancel_deadline)} (UTC+7)` }) : null,
         preview.block_reason ? el("div", { style: "color:var(--danger);margin-top:6px;font-weight:600", text: preview.block_reason }) : null
       );
     } catch (_) {

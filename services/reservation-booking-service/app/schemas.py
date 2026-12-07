@@ -94,6 +94,7 @@ class CancelItemBreakdown(BaseModel):
     item_total: int
     is_refundable: bool
     free_cancel_hours: int | None
+    free_cancel_deadline: datetime | None = None
     penalty_rate: Decimal
     penalty_amount: int
 
@@ -108,6 +109,7 @@ class BookingCancelPreviewResponse(BaseModel):
     retained_penalty_amount: int
     refund_amount: int
     is_free_cancel: bool
+    free_cancel_deadline: datetime | None = None
     can_cancel: bool
     block_reason: str | None = None
     item_breakdowns: list[CancelItemBreakdown] = []

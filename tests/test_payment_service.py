@@ -541,3 +541,145 @@ def test_vnpay_sandbox_create_url_return_ipn_and_idempotency(load_service, monke
             assert p_fail.status.value == "FAILED"
         assert len(paid_notifications) == 1
 
+
+def test_cancel_settlement_idempotency_over_refund_guard_and_vat_void_lock(load_service, monkeypatch):
+    with load_service("services/payment-settlement-service") as svc:
+        hotel_id = uuid.uuid4()
+        booking_id = uuid.uuid4()
+        customer_id = uuid.uuid4()
+
+        bookings_map = {
+            str(booking_id): {
+                "booking_id": str(booking_id),
+                "booking_code": "BK-IDEM1",
+                "hotel_id": str(hotel_id),
+                "customer_id": str(customer_id),
+                "status": "PENDING_PAYMENT",
+                "total_amount": 1_000_000,
+                "paid_amount": 0,
+                "room_subtotal": 865_801,
+                "service_charge": 43_290,
+                "vat_amount": 90_909,
+                "primary_guest_email": "guest@example.com",
+            }
+        }
+        monkeypatch.setattr(svc.services, "get_booking", lambda bid: bookings_map[str(bid)])
+        monkeypatch.setattr(
+            svc.services,
+            "get_hotel",
+            lambda _hid: {"hotel_id": str(hotel_id), "commission_rate": "0.1500", "partner_user_id": str(uuid.uuid4())},
+        )
+        monkeypatch.setattr(svc.services, "mark_booking_paid", lambda *_a, **_kw: None)
+        monkeypatch.setattr(svc.services, "publish_payment_succeeded", lambda *_a, **_kw: None)
+        monkeypatch.setattr(svc.services, "publish_email_event", lambda *_a, **_kw: None)
+
+        svc.set_actor(user_id=customer_id, role="CUSTOMER", email="guest@example.com")
+        otp = svc.client.post("/api/v1/payments/otp", json={"booking_id": str(booking_id)}).json()["dev_otp_code"]
+        init_pay = svc.client.post(
+            "/api/v1/payments/init",
+            json={"booking_id": str(booking_id), "payment_stage": "FULL", "gateway": "VNPAY", "otp_code": otp},
+        ).json()
+        txn_id = f"VNPAY-{init_pay['payment_id'][:8]}"
+        sig = svc.services.compute_webhook_signature(
+            uuid.UUID(init_pay["payment_id"]), txn_id, 1_000_000, "SUCCESS"
+        )
+        wh = svc.client.post(
+            "/api/v1/payments/webhook",
+            headers={"X-Webhook-Signature": sig},
+            json={
+                "payment_id": init_pay["payment_id"],
+                "gateway_txn_id": txn_id,
+                "amount": 1_000_000,
+                "status": "SUCCESS",
+            },
+        )
+        assert wh.status_code == 200
+        assert wh.json()["status"] == "PAID"
+
+        # Register VAT invoice for booking.
+        vat_reg = svc.client.post(
+            "/api/v1/internal/vat-invoices/register",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(booking_id),
+                "buyer_name": "Acme Corp",
+                "buyer_tax_code": "0301112223",
+                "buyer_address": "HCMC",
+                "receiver_email": "vat@acme.vn",
+                "subtotal_amount": 909_091,
+                "vat_amount": 90_909,
+                "total_amount": 1_000_000,
+            },
+        )
+        assert vat_reg.status_code == 201
+        vat_id = vat_reg.json()["invoice_id"]
+
+        # First cancel-settlement call -> refunds 500,000 VND and voids VAT invoice.
+        cs1 = svc.client.post(
+            f"/api/v1/internal/bookings/{booking_id}/cancel-settlement",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(booking_id),
+                "refund_amount": 500_000,
+                "retained_penalty_amount": 500_000,
+                "reason": "Partial refund",
+            },
+        )
+        assert cs1.status_code == 200
+        d1 = cs1.json()
+        assert d1["refund_status"] == "COMPLETED"
+        assert d1["refund_amount"] == 500_000
+        assert vat_id in d1["voided_vat_invoice_ids"]
+
+        # Second identical call (retry/duplicate) MUST be idempotent: same refund_id, no duplicate row!
+        cs2 = svc.client.post(
+            f"/api/v1/internal/bookings/{booking_id}/cancel-settlement",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(booking_id),
+                "refund_amount": 500_000,
+                "retained_penalty_amount": 500_000,
+                "reason": "Partial refund",
+            },
+        )
+        assert cs2.status_code == 200
+        d2 = cs2.json()
+        assert d2["refund_id"] == d1["refund_id"]
+        assert d2["refund_amount"] == 500_000
+
+        refunds = svc.client.get(f"/api/v1/refunds/booking/{booking_id}").json()
+        assert len(refunds) == 1
+
+        # Over-refund attempt (> remaining 500,000 VND) via internal /refunds must fail cleanly with 409.
+        over_ref = svc.client.post(
+            "/api/v1/internal/refunds",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(booking_id),
+                "refund_amount": 600_000,
+                "reason": "Over-refund attempt",
+            },
+        )
+        assert over_ref.status_code == 409
+
+        # VOID VAT invoice cannot be re-opened via internal register or issued.
+        re_reg = svc.client.post(
+            "/api/v1/internal/vat-invoices/register",
+            headers=INTERNAL_HEADERS,
+            json={
+                "booking_id": str(booking_id),
+                "buyer_name": "Acme Corp",
+                "buyer_tax_code": "0301112223",
+                "buyer_address": "HCMC",
+                "receiver_email": "vat@acme.vn",
+                "subtotal_amount": 909_091,
+                "vat_amount": 90_909,
+                "total_amount": 1_000_000,
+            },
+        )
+        assert re_reg.status_code == 409
+
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=hotel_id)
+        issue_void = svc.client.post(f"/api/v1/vat-invoices/{vat_id}/issue", json={})
+        assert issue_void.status_code == 409
+
