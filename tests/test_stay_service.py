@@ -502,3 +502,413 @@ def test_staff_floor_map_and_room_rack_multi_tenant_isolation(load_service, monk
         assert len(rk["unassigned_stays"]) == 1
         assert rk["unassigned_stays"][0]["booking_code"] == "BK-WAIT201"
         assert rk["unassigned_stays"][0]["room_type_id"] == str(rt_suite)
+
+
+def test_residency_export_preview_csv_xlsx_reexport_and_isolation(load_service, monkeypatch):
+    import io
+    from openpyxl import load_workbook
+
+    with load_service("services/checkin-stay-service") as svc:
+        hotel_id = uuid.uuid4()
+        other_hotel_id = uuid.uuid4()
+        rt_id = uuid.uuid4()
+        rm_101 = uuid.uuid4()
+        booking_id = uuid.uuid4()
+        booking_item_id = uuid.uuid4()
+
+        stay = svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(booking_id), "booking_item_id": str(booking_item_id), "hotel_id": str(hotel_id)},
+        ).json()
+
+        today_vn = datetime.now(svc.services.VN_TZ).date()
+        booking_payload = {
+            "booking_id": str(booking_id),
+            "booking_code": "BK-RES01",
+            "hotel_id": str(hotel_id),
+            "source": "OTA",
+            "status": "CONFIRMED",
+            "primary_guest_name": "Nguyen Van An",
+            "primary_guest_phone": "0901234567",
+            "check_in_date": today_vn.isoformat(),
+            "check_out_date": (today_vn + timedelta(days=2)).isoformat(),
+            "room_subtotal": 1_200_000,
+            "service_charge": 60_000,
+            "vat_amount": 126_000,
+            "total_amount": 1_386_000,
+            "paid_amount": 1_386_000,
+            "items": [
+                {
+                    "item_id": str(booking_item_id),
+                    "room_type_id": str(rt_id),
+                    "unit_price_snapshot": 1_200_000,
+                    "subtotal": 1_386_000,
+                    "policy_snapshot_json": {"check_out_time": "12:00"},
+                }
+            ],
+        }
+        rooms_payload = [
+            {
+                "physical_room_id": str(rm_101),
+                "room_type_id": str(rt_id),
+                "room_type_name": "Deluxe King",
+                "base_price": 1_200_000,
+                "room_number": "101",
+                "floor": 1,
+                "is_near_elevator": True,
+                "status": "OCCUPIED",
+            }
+        ]
+
+        monkeypatch.setattr(svc.services, "get_booking", lambda _bid: booking_payload)
+        monkeypatch.setattr(svc.services, "update_physical_room_status", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(svc.services, "mark_booking_checked_in", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(svc.services, "list_hotel_physical_rooms_internal", lambda _hid: rooms_payload)
+        monkeypatch.setattr(svc.services, "list_hotel_bookings_internal", lambda _hid, **_kw: [booking_payload])
+
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=hotel_id)
+        checkin_resp = svc.client.post(
+            f"/api/v1/stays/{stay['stay_id']}/check-in",
+            json={
+                "physical_room_id": str(rm_101),
+                "incidental_deposit_amount": 500_000,
+                "guests": [
+                    {
+                        "full_name": "Nguyen Van An",
+                        "id_document_type": "CCCD",
+                        "id_document_number": "079203001234",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": True,
+                    },
+                    {
+                        "full_name": "Jane Doe",
+                        "id_document_type": "PASSPORT",
+                        "id_document_number": "P99887766",
+                        "nationality": "USA",
+                        "is_primary_guest": False,
+                    },
+                ],
+            },
+        )
+        assert checkin_resp.status_code == 200
+        # Newly checked-in guests must start undeclared (residence_declared_at = None).
+        assert all(g["residence_declared_at"] is None for g in checkin_resp.json()["guests"])
+
+        # Preview returns masked IDs only and does NOT mark guests declared or log export.
+        prev = svc.client.get(
+            f"/api/v1/staff/residency-export/preview?date={today_vn.isoformat()}&hotel_id={other_hotel_id}"
+        )
+        assert prev.status_code == 200
+        prev_data = prev.json()
+        assert prev_data["hotel_id"] == str(hotel_id)
+        assert prev_data["total_guests"] == 2
+        assert prev_data["undeclared_count"] == 2
+        assert all(not g["is_declared"] for g in prev_data["guests"])
+        assert {g["id_document_masked"] for g in prev_data["guests"]} == {"********1234", "*****7766"}
+        assert {g["guest_category"] for g in prev_data["guests"]} == {"VIETNAMESE", "FOREIGN"}
+
+        # CSV export decrypts IDs in memory, stamps residence_declared_at, and writes export log.
+        csv_resp = svc.client.get(
+            f"/api/v1/staff/residency-export?format=csv&date={today_vn.isoformat()}&hotel_id={other_hotel_id}"
+        )
+        assert csv_resp.status_code == 200
+        assert "text/csv" in csv_resp.headers["content-type"]
+        csv_text = csv_resp.content.decode("utf-8-sig")
+        assert "079203001234" in csv_text
+        assert "P99887766" in csv_text
+        assert "Nguyen Van An" in csv_text
+        assert "Jane Doe" in csv_text
+
+        with svc.session_factory() as db:
+            guest_rows = list(db.scalars(svc.services.select(svc.models.StayGuest)))
+            first_declared_map = {g.stay_guest_id: g.residence_declared_at for g in guest_rows}
+            assert all(ts is not None for ts in first_declared_map.values())
+
+        # Re-checking preview with include_declared=false now returns 0 guests.
+        prev_after = svc.client.get(
+            f"/api/v1/staff/residency-export/preview?date={today_vn.isoformat()}&include_declared=false"
+        ).json()
+        assert prev_after["total_guests"] == 0
+
+        # Re-exporting with include_declared=true & format=xlsx produces valid XLSX and preserves first declared_at.
+        xlsx_resp = svc.client.get(
+            f"/api/v1/staff/residency-export?format=xlsx&date={today_vn.isoformat()}&include_declared=true"
+        )
+        assert xlsx_resp.status_code == 200
+        wb = load_workbook(io.BytesIO(xlsx_resp.content))
+        ws = wb.active
+        rows = list(ws.iter_rows(values_only=True))
+        assert len(rows) == 3  # header + 2 guests
+        assert rows[1][4] == "079203001234"
+        assert rows[2][4] == "P99887766"
+
+        with svc.session_factory() as db:
+            guest_rows_after = list(db.scalars(svc.services.select(svc.models.StayGuest)))
+            for g in guest_rows_after:
+                assert g.residence_declared_at == first_declared_map[g.stay_guest_id]
+
+        hist = svc.client.get(f"/api/v1/staff/residency-export/history?hotel_id={other_hotel_id}")
+        assert hist.status_code == 200
+        hist_data = hist.json()
+        assert len(hist_data) == 2
+        assert {h["file_format"] for h in hist_data} == {"CSV", "XLSX"}
+        assert all(h["hotel_id"] == str(hotel_id) and h["guest_count"] == 2 for h in hist_data)
+
+
+def test_master_guest_profiles_dedup_payer_occupant_swap_and_companion_guest(load_service, monkeypatch):
+    with load_service("services/checkin-stay-service") as svc:
+        hotel_id = uuid.uuid4()
+        other_hotel_id = uuid.uuid4()
+        rt_id = uuid.uuid4()
+        rm_101 = uuid.uuid4()
+        rm_102 = uuid.uuid4()
+
+        user_a = uuid.uuid4()
+        user_b = uuid.uuid4()
+        booking_ab = uuid.uuid4()
+        b_item_ab_1 = uuid.uuid4()
+        b_item_ab_2 = uuid.uuid4()
+        booking_ba = uuid.uuid4()
+        b_item_ba = uuid.uuid4()
+
+        # Booking 1: A pays for 2 rooms where B, C, D stay.
+        stay_ab_1 = svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(booking_ab), "booking_item_id": str(b_item_ab_1), "hotel_id": str(hotel_id)},
+        ).json()
+        svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(booking_ab), "booking_item_id": str(b_item_ab_2), "hotel_id": str(hotel_id)},
+        )
+        # Booking 2: B pays later for A's stay.
+        stay_ba = svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(booking_ba), "booking_item_id": str(b_item_ba), "hotel_id": str(hotel_id)},
+        ).json()
+
+        today_vn = datetime.now(svc.services.VN_TZ).date()
+        bookings_map = {
+            str(booking_ab): {
+                "booking_id": str(booking_ab),
+                "booking_code": "BK-A2B",
+                "hotel_id": str(hotel_id),
+                "customer_id": str(user_a),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Guest B",
+                "primary_guest_phone": "0902222222",
+                "primary_guest_email": "shared-corp@company.vn",
+                "check_in_date": today_vn.isoformat(),
+                "check_out_date": (today_vn + timedelta(days=2)).isoformat(),
+                "room_subtotal": 2_000_000,
+                "service_charge": 100_000,
+                "vat_amount": 210_000,
+                "total_amount": 2_310_000,
+                "paid_amount": 2_310_000,
+                "items": [
+                    {
+                        "item_id": str(b_item_ab_1),
+                        "room_type_id": str(rt_id),
+                        "unit_price_snapshot": 1_000_000,
+                        "subtotal": 1_155_000,
+                        "policy_snapshot_json": {"check_out_time": "12:00"},
+                    },
+                    {
+                        "item_id": str(b_item_ab_2),
+                        "room_type_id": str(rt_id),
+                        "unit_price_snapshot": 1_000_000,
+                        "subtotal": 1_155_000,
+                        "policy_snapshot_json": {"check_out_time": "12:00"},
+                    },
+                ],
+            },
+            str(booking_ba): {
+                "booking_id": str(booking_ba),
+                "booking_code": "BK-B2A",
+                "hotel_id": str(hotel_id),
+                "customer_id": str(user_b),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Guest A",
+                "primary_guest_phone": "0901111111",
+                "primary_guest_email": "a@example.com",
+                "check_in_date": (today_vn + timedelta(days=5)).isoformat(),
+                "check_out_date": (today_vn + timedelta(days=7)).isoformat(),
+                "room_subtotal": 1_000_000,
+                "service_charge": 50_000,
+                "vat_amount": 105_000,
+                "total_amount": 1_155_000,
+                "paid_amount": 1_155_000,
+                "items": [
+                    {
+                        "item_id": str(b_item_ba),
+                        "room_type_id": str(rt_id),
+                        "unit_price_snapshot": 1_000_000,
+                        "subtotal": 1_155_000,
+                        "policy_snapshot_json": {"check_out_time": "12:00"},
+                    }
+                ],
+            },
+        }
+        users_map = {
+            str(user_a): {"user_id": str(user_a), "full_name": "Payer A", "email": "a@example.com"},
+            str(user_b): {"user_id": str(user_b), "full_name": "Guest B", "email": "b@example.com"},
+        }
+        rooms_payload = [
+            {
+                "physical_room_id": str(rm_101),
+                "room_type_id": str(rt_id),
+                "room_type_name": "Deluxe",
+                "base_price": 1_000_000,
+                "room_number": "101",
+                "floor": 1,
+                "is_near_elevator": True,
+                "status": "OCCUPIED",
+            },
+            {
+                "physical_room_id": str(rm_102),
+                "room_type_id": str(rt_id),
+                "room_type_name": "Deluxe",
+                "base_price": 1_000_000,
+                "room_number": "102",
+                "floor": 1,
+                "is_near_elevator": False,
+                "status": "OCCUPIED",
+            },
+        ]
+
+        monkeypatch.setattr(svc.services, "get_booking", lambda bid: bookings_map[str(bid)])
+        monkeypatch.setattr(svc.services, "get_user_internal", lambda uid: users_map.get(str(uid)))
+        monkeypatch.setattr(svc.services, "update_physical_room_status", lambda *_a, **_kw: None)
+        monkeypatch.setattr(svc.services, "mark_booking_checked_in", lambda *_a, **_kw: None)
+        monkeypatch.setattr(svc.services, "complete_booking", lambda *_a, **_kw: None)
+        monkeypatch.setattr(svc.services, "list_hotel_physical_rooms_internal", lambda _hid: rooms_payload)
+        monkeypatch.setattr(svc.services, "list_hotel_bookings_internal", lambda _hid, **_kw: list(bookings_map.values()))
+
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=hotel_id)
+
+        # Check in B and C into Room 101 (both share corporate email, but have distinct CCCDs -> must NOT merge!).
+        ci_ab = svc.client.post(
+            f"/api/v1/stays/{stay_ab_1['stay_id']}/check-in",
+            json={
+                "physical_room_id": str(rm_101),
+                "incidental_deposit_amount": 500_000,
+                "guests": [
+                    {
+                        "full_name": "Guest B",
+                        "id_document_type": "CCCD",
+                        "id_document_number": " 079203002222 ",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": True,
+                        "phone": "090-222-2222",
+                        "email": "b@example.com",
+                    },
+                    {
+                        "full_name": "Guest C",
+                        "id_document_type": "CCCD",
+                        "id_document_number": "079203003333",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": False,
+                        "email": "b@example.com",
+                    },
+                ],
+            },
+        )
+        assert ci_ab.status_code == 200
+        ci_ab_data = ci_ab.json()
+        rs = ci_ab_data["responsibility_summary"]
+        assert rs["payer_name"] == "Payer A"
+        assert rs["booking_rooms_count"] == 2
+        assert rs["prepaid_online_amount"] == 2_310_000
+        assert rs["occupants_count"] == 2
+
+        # Add companion guest D while CHECKED_IN -> starts undeclared (residence_declared_at is None).
+        add_d = svc.client.post(
+            f"/api/v1/stays/{stay_ab_1['stay_id']}/guests",
+            json={
+                "full_name": "Guest D",
+                "id_document_type": "PASSPORT",
+                "id_document_number": " p1234 5678 ",
+                "nationality": "Singapore",
+            },
+        )
+        assert add_d.status_code == 200
+        assert len(add_d.json()["guests"]) == 3
+        assert all(g["residence_declared_at"] is None for g in add_d.json()["guests"])
+
+        # Check in Booking 2 (B pays for A, plus B also checks in using whitespace/variant CCCD -> must deduplicate!).
+        ci_ba = svc.client.post(
+            f"/api/v1/stays/{stay_ba['stay_id']}/check-in",
+            json={
+                "physical_room_id": str(rm_102),
+                "incidental_deposit_amount": 0,
+                "guests": [
+                    {
+                        "full_name": "Payer A",
+                        "id_document_type": "CCCD",
+                        "id_document_number": "079203001111",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": True,
+                        "email": "A@EXAMPLE.COM",
+                    },
+                    {
+                        "full_name": "Guest B",
+                        "id_document_type": "CCCD",
+                        "id_document_number": "079203002222",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": False,
+                    },
+                ],
+            },
+        )
+        assert ci_ba.status_code == 200
+        assert ci_ba.json()["responsibility_summary"]["payer_name"] == "Guest B"
+
+        # Verify Master Guest Directory deduplication & A <-> B role swaps (BR-15 ignores forged ?hotel_id=).
+        dir_resp = svc.client.get(f"/api/v1/staff/guest-profiles?hotel_id={other_hotel_id}")
+        assert dir_resp.status_code == 200
+        dir_data = dir_resp.json()
+        assert dir_data["hotel_id"] == str(hotel_id)
+        # Exactly 4 master profiles (A, B, C, D) — B & C did NOT merge despite sharing email; B did NOT duplicate across stays!
+        assert dir_data["total_profiles"] == 4
+        by_name = {p["full_name"]: p for p in dir_data["profiles"]}
+
+        prof_a = by_name["Payer A"]
+        assert prof_a["stays_as_occupant"] == 1
+        assert prof_a["stays_as_payer"] >= 1
+        assert {h["role_in_stay"] for h in prof_a["stay_history"]} >= {"PAYER_ONLY", "OCCUPANT"}
+
+        prof_b = by_name["Guest B"]
+        assert prof_b["stays_as_occupant"] == 2
+        assert prof_b["stays_as_payer"] == 1
+        assert {h["role_in_stay"] for h in prof_b["stay_history"]} == {"OCCUPANT", "PAYER_AND_OCCUPANT"}
+
+        # Search filter works and masks IDs.
+        search_d = svc.client.get("/api/v1/staff/guest-profiles?search=5678").json()
+        assert search_d["total_profiles"] == 1
+        assert search_d["profiles"][0]["full_name"] == "Guest D"
+        assert search_d["profiles"][0]["id_document_masked"] == "*****5678"
+
+        # Resilient fallback when auth-user-service is unreachable (get_user_internal returns None).
+        monkeypatch.setattr(svc.services, "get_user_internal", lambda _uid: None)
+        resilient = svc.client.get(f"/api/v1/stays/{stay_ab_1['stay_id']}")
+        assert resilient.status_code == 200
+        assert resilient.json()["responsibility_summary"]["payer_user_id"] == str(user_a)
+        assert resilient.json()["responsibility_summary"]["payer_name"] is None
+
+        # State-machine guard: cannot add companion guest after check-out.
+        svc.client.post(f"/api/v1/stays/{stay_ba['stay_id']}/check-out", json={})
+        after_co = svc.client.post(
+            f"/api/v1/stays/{stay_ba['stay_id']}/guests",
+            json={
+                "full_name": "Late Guest",
+                "id_document_type": "CCCD",
+                "id_document_number": "079203009998",
+                "nationality": "Vietnam",
+            },
+        )
+        assert after_co.status_code == 409

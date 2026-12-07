@@ -1,3 +1,5 @@
+import csv
+import io
 import re
 import secrets
 import uuid
@@ -6,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.clients import (
@@ -14,18 +16,31 @@ from app.clients import (
     create_extra_charge_payment,
     get_booking,
     get_hotel_internal,
+    get_user_internal,
     list_hotel_bookings_internal,
     list_hotel_physical_rooms_internal,
     list_partner_hotels_internal,
     mark_booking_checked_in,
     update_physical_room_status,
 )
-from app.crypto import encrypt_document_number, mask_document_number
+from app.crypto import (
+    decrypt_document_number,
+    encrypt_document_number,
+    hash_document_number,
+    mask_document_number,
+    normalize_document_number,
+    normalize_email,
+    normalize_phone,
+)
 from app.models import (
     DepositStatus,
     FolioItem,
     FolioItemType,
     FolioStatus,
+    GuestProfile,
+    IdDocumentType,
+    ResidencyExportFormat,
+    ResidencyExportLog,
     RoomAssignmentReason,
     Stay,
     StayGuest,
@@ -40,6 +55,11 @@ from app.schemas import (
     FloorMapResponse,
     FloorMapRoom,
     FolioItemCreateRequest,
+    GuestProfileDirectoryItem,
+    GuestProfileDirectoryResponse,
+    GuestProfileStayHistoryItem,
+    ResidencyExportPreviewResponse,
+    ResidencyGuestPreviewItem,
     RoomRackBlock,
     RoomRackResponse,
     RoomRackRoomRow,
@@ -47,8 +67,10 @@ from app.schemas import (
     SettleDepositRequest,
     StaffOpsSummary,
     StayCheckInRequest,
+    StayGuestInput,
     StayMoveRoomRequest,
     StayResponse,
+    StayResponsibilitySummary,
     UnassignedStayItem,
 )
 from app.security import AuthUser
@@ -103,6 +125,149 @@ def _evaluate_checkin_eligibility(
     return booking_status, True, None
 
 
+def _build_stay_responsibility_summary(
+    db: Session,
+    stay: Stay,
+    booking: dict,
+    occupants_count: int,
+    user_cache: dict[str, dict | None] | None = None,
+) -> StayResponsibilitySummary:
+    raw_customer_id = booking.get("customer_id")
+    payer_uid: uuid.UUID | None = None
+    payer_info: dict | None = None
+    if raw_customer_id:
+        try:
+            payer_uid = uuid.UUID(str(raw_customer_id))
+            cache_key = str(payer_uid)
+            if user_cache is not None and cache_key in user_cache:
+                payer_info = user_cache[cache_key]
+            else:
+                payer_info = get_user_internal(payer_uid)
+                if user_cache is not None:
+                    user_cache[cache_key] = payer_info
+        except (ValueError, TypeError):
+            payer_uid = None
+
+    sibling_count = db.scalar(select(func.count(Stay.stay_id)).where(Stay.booking_id == stay.booking_id)) or 1
+    booking_total = int(booking.get("total_amount") or 0)
+    prepaid = int(booking.get("paid_amount") or 0)
+    remaining_room = max(0, booking_total - prepaid)
+    return StayResponsibilitySummary(
+        booking_code=booking.get("booking_code"),
+        payer_user_id=payer_uid,
+        payer_name=(payer_info or {}).get("full_name"),
+        payer_email=(payer_info or {}).get("email"),
+        primary_guest_name=booking.get("primary_guest_name"),
+        booking_rooms_count=max(int(sibling_count), 1),
+        booking_total_amount=booking_total,
+        prepaid_online_amount=prepaid,
+        remaining_room_balance=remaining_room,
+        folio_balance_due=stay.folio_balance_due,
+        incidental_deposit_amount=stay.incidental_deposit_amount,
+        deposit_status=stay.deposit_status,
+        occupants_count=occupants_count,
+    )
+
+
+def _upsert_guest_profile(
+    db: Session,
+    *,
+    full_name: str,
+    id_document_type: IdDocumentType | None = None,
+    id_document_number: str | None = None,
+    nationality: str | None = None,
+    phone: str | None = None,
+    email: str | None = None,
+    user_id: uuid.UUID | None = None,
+) -> GuestProfile:
+    norm_email = normalize_email(email)
+    norm_phone = normalize_phone(phone)
+    norm_doc = normalize_document_number(id_document_number) if id_document_number else ""
+
+    profile: GuestProfile | None = None
+    doc_hash: str | None = None
+    if id_document_type is not None and norm_doc:
+        doc_hash = hash_document_number(id_document_type.value, norm_doc)
+        profile = db.scalar(select(GuestProfile).where(GuestProfile.id_document_hash == doc_hash))
+    else:
+        # Fallback match only when no ID document is supplied, preventing cross-merging guests who share an email/phone.
+        if norm_email:
+            profile = db.scalar(
+                select(GuestProfile).where(GuestProfile.id_document_hash.is_(None), GuestProfile.email == norm_email)
+            )
+        if profile is None and norm_phone:
+            profile = db.scalar(
+                select(GuestProfile).where(GuestProfile.id_document_hash.is_(None), GuestProfile.phone == norm_phone)
+            )
+
+    if profile is not None:
+        if full_name.strip():
+            profile.full_name = full_name.strip()
+        if nationality and nationality.strip():
+            profile.nationality = nationality.strip()
+        if norm_phone and not profile.phone:
+            profile.phone = norm_phone
+        if norm_email and not profile.email:
+            profile.email = norm_email
+        if user_id is not None and profile.user_id is None:
+            profile.user_id = user_id
+        db.flush()
+        return profile
+
+    profile = GuestProfile(
+        user_id=user_id,
+        full_name=full_name.strip(),
+        phone=norm_phone,
+        email=norm_email,
+        id_document_type=id_document_type if norm_doc else None,
+        id_document_encrypted=encrypt_document_number(norm_doc) if norm_doc else None,
+        id_document_masked=mask_document_number(norm_doc) if norm_doc else None,
+        id_document_hash=doc_hash,
+        nationality=nationality.strip() if nationality else None,
+    )
+    db.add(profile)
+    db.flush()
+    return profile
+
+
+def _backfill_missing_guest_profiles_for_hotel(db: Session, hotel_id: uuid.UUID) -> None:
+    missing_rows = list(
+        db.scalars(
+            select(StayGuest)
+            .join(Stay, StayGuest.stay_id == Stay.stay_id)
+            .where(Stay.hotel_id == hotel_id, StayGuest.guest_profile_id.is_(None))
+        )
+    )
+    if not missing_rows:
+        return
+    for guest in missing_rows:
+        raw_doc: str | None = None
+        if guest.id_document_encrypted:
+            try:
+                raw_doc = decrypt_document_number(guest.id_document_encrypted)
+            except Exception:
+                raw_doc = None
+        if raw_doc:
+            profile = _upsert_guest_profile(
+                db,
+                full_name=guest.full_name,
+                id_document_type=guest.id_document_type,
+                id_document_number=raw_doc,
+                nationality=guest.nationality,
+            )
+        else:
+            profile = GuestProfile(
+                full_name=guest.full_name,
+                id_document_type=guest.id_document_type,
+                id_document_masked=guest.id_document_masked,
+                nationality=guest.nationality,
+            )
+            db.add(profile)
+            db.flush()
+        guest.guest_profile_id = profile.guest_profile_id
+    db.commit()
+
+
 def _build_stay_response(
     db: Session,
     stay: Stay,
@@ -130,6 +295,8 @@ def _build_stay_response(
     resp.booking_status = booking_status
     resp.can_check_in = can_check_in
     resp.check_in_block_reason = block_reason
+    if booking is not None:
+        resp.responsibility_summary = _build_stay_responsibility_summary(db, stay, booking, len(guests))
     resp.guests = guests
     resp.assignments = assignments
     resp.folio_items = folio_items
@@ -339,17 +506,44 @@ def checkin_stay(
     stay.incidental_deposit_amount = payload.incidental_deposit_amount
     stay.deposit_status = DepositStatus.HELD if payload.incidental_deposit_amount > 0 else DepositStatus.NONE
 
+    payer_uid: uuid.UUID | None = None
+    payer_email: str | None = None
+    if booking.get("customer_id"):
+        try:
+            payer_uid = uuid.UUID(str(booking["customer_id"]))
+            payer_info = get_user_internal(payer_uid)
+            payer_email = normalize_email((payer_info or {}).get("email"))
+        except (ValueError, TypeError):
+            payer_uid = None
+
     for g in payload.guests:
+        guest_email = g.email or (booking.get("primary_guest_email") if g.is_primary_guest else None)
+        guest_phone = g.phone or (booking.get("primary_guest_phone") if g.is_primary_guest else None)
+        linked_uid = g.user_id
+        if linked_uid is None and payer_uid is not None and payer_email and normalize_email(guest_email) == payer_email:
+            linked_uid = payer_uid
+
+        profile = _upsert_guest_profile(
+            db,
+            full_name=g.full_name,
+            id_document_type=g.id_document_type,
+            id_document_number=g.id_document_number,
+            nationality=g.nationality,
+            phone=guest_phone,
+            email=guest_email,
+            user_id=linked_uid,
+        )
         db.add(
             StayGuest(
                 stay_id=stay.stay_id,
-                full_name=g.full_name,
+                guest_profile_id=profile.guest_profile_id,
+                full_name=g.full_name.strip(),
                 id_document_type=g.id_document_type,
                 id_document_encrypted=encrypt_document_number(g.id_document_number),
                 id_document_masked=mask_document_number(g.id_document_number),
-                nationality=g.nationality,
+                nationality=g.nationality.strip(),
                 is_primary_guest=g.is_primary_guest,
-                residence_declared_at=now,
+                residence_declared_at=None,
             )
         )
 
@@ -367,6 +561,64 @@ def checkin_stay(
 
     mark_booking_checked_in(stay.booking_id)
     booking["status"] = "CHECKED_IN"
+    return _build_stay_response(db, stay, booking=booking)
+
+
+def add_stay_guest(
+    db: Session,
+    stay_id: uuid.UUID,
+    actor: AuthUser,
+    payload: StayGuestInput,
+) -> StayResponse:
+    stay = _get_stay_or_404(db, stay_id)
+    _ensure_stay_access(stay, actor)
+    if stay.status != StayStatus.CHECKED_IN:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Can only add companion guests to an active CHECKED_IN stay",
+        )
+
+    booking = None
+    try:
+        booking = get_booking(stay.booking_id)
+    except HTTPException:
+        booking = None
+
+    linked_uid = payload.user_id
+    if linked_uid is None and booking and booking.get("customer_id") and payload.email:
+        try:
+            payer_uid = uuid.UUID(str(booking["customer_id"]))
+            payer_info = get_user_internal(payer_uid)
+            if payer_info and normalize_email(payer_info.get("email")) == normalize_email(payload.email):
+                linked_uid = payer_uid
+        except (ValueError, TypeError):
+            pass
+
+    profile = _upsert_guest_profile(
+        db,
+        full_name=payload.full_name,
+        id_document_type=payload.id_document_type,
+        id_document_number=payload.id_document_number,
+        nationality=payload.nationality,
+        phone=payload.phone,
+        email=payload.email,
+        user_id=linked_uid,
+    )
+    db.add(
+        StayGuest(
+            stay_id=stay.stay_id,
+            guest_profile_id=profile.guest_profile_id,
+            full_name=payload.full_name.strip(),
+            id_document_type=payload.id_document_type,
+            id_document_encrypted=encrypt_document_number(payload.id_document_number),
+            id_document_masked=mask_document_number(payload.id_document_number),
+            nationality=payload.nationality.strip(),
+            is_primary_guest=payload.is_primary_guest,
+            residence_declared_at=None,
+        )
+    )
+    db.commit()
+    db.refresh(stay)
     return _build_stay_response(db, stay, booking=booking)
 
 
@@ -1065,3 +1317,446 @@ def get_staff_room_rack(
         room_type_groups=type_groups,
         unassigned_stays=unassigned_stays,
     )
+
+
+VIETNAM_NATIONALITIES = {"vietnam", "viet nam", "việt nam", "vn", "vnm"}
+
+
+def _classify_guest_category(nationality: str) -> str:
+    return "VIETNAMESE" if str(nationality or "").strip().lower() in VIETNAM_NATIONALITIES else "FOREIGN"
+
+
+def _resolve_residency_date_range(
+    target_date: date | None,
+    from_date: date | None,
+    to_date: date | None,
+) -> tuple[date, date]:
+    today_vn = datetime.now(VN_TZ).date()
+    if target_date is not None and from_date is None and to_date is None:
+        return target_date, target_date
+    d_from = from_date or target_date or today_vn
+    d_to = to_date or d_from
+    if d_to < d_from:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="to_date must be on or after from_date",
+        )
+    return d_from, d_to
+
+
+def _format_vn_datetime(dt: datetime | None) -> str:
+    if dt is None:
+        return ""
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return aware.astimezone(VN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _query_residency_guest_rows(
+    db: Session,
+    hotel_id: uuid.UUID,
+    date_from: date,
+    date_to: date,
+    include_declared: bool,
+) -> tuple[list[tuple[StayGuest, Stay, dict | None, dict | None]], dict[str, dict], dict[str, dict]]:
+    stmt = (
+        select(StayGuest, Stay)
+        .join(Stay, StayGuest.stay_id == Stay.stay_id)
+        .where(
+            Stay.hotel_id == hotel_id,
+            Stay.status.in_([StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT]),
+        )
+        .order_by(Stay.actual_check_in_at.asc().nulls_last(), StayGuest.is_primary_guest.desc(), StayGuest.created_at.asc())
+    )
+    if not include_declared:
+        stmt = stmt.where(StayGuest.residence_declared_at.is_(None))
+
+    raw_rows = list(db.execute(stmt).all())
+    rooms = list_hotel_physical_rooms_internal(hotel_id)
+    bookings = list_hotel_bookings_internal(hotel_id)
+    rooms_by_id = {str(r["physical_room_id"]): r for r in rooms}
+    bookings_by_id = {str(b["booking_id"]): b for b in bookings}
+
+    matched: list[tuple[StayGuest, Stay, dict | None, dict | None]] = []
+    for guest, stay in raw_rows:
+        ci_dt = stay.actual_check_in_at or stay.created_at
+        ci_aware = ci_dt if ci_dt.tzinfo is not None else ci_dt.replace(tzinfo=timezone.utc)
+        ci_date_vn = ci_aware.astimezone(VN_TZ).date()
+
+        in_range = (date_from <= ci_date_vn <= date_to) or (
+            stay.status == StayStatus.CHECKED_IN and ci_date_vn <= date_to
+        )
+        if not in_range:
+            continue
+
+        room_info = rooms_by_id.get(str(stay.current_physical_room_id)) if stay.current_physical_room_id else None
+        booking_info = bookings_by_id.get(str(stay.booking_id))
+        matched.append((guest, stay, room_info, booking_info))
+
+    return matched, rooms_by_id, bookings_by_id
+
+
+def preview_residency_export(
+    db: Session,
+    actor: AuthUser,
+    *,
+    target_date: date | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    include_declared: bool = False,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> ResidencyExportPreviewResponse:
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    date_from, date_to = _resolve_residency_date_range(target_date, from_date, to_date)
+    rows, _, _ = _query_residency_guest_rows(db, hotel_id, date_from, date_to, include_declared)
+
+    items: list[ResidencyGuestPreviewItem] = []
+    undeclared_count = 0
+    for guest, stay, room_info, booking_info in rows:
+        is_declared = guest.residence_declared_at is not None
+        if not is_declared:
+            undeclared_count += 1
+        items.append(
+            ResidencyGuestPreviewItem(
+                stay_guest_id=guest.stay_guest_id,
+                stay_id=stay.stay_id,
+                booking_id=stay.booking_id,
+                booking_code=(booking_info or {}).get("booking_code", str(stay.booking_id)[:8]),
+                full_name=guest.full_name,
+                guest_category=_classify_guest_category(guest.nationality),
+                id_document_type=guest.id_document_type,
+                id_document_masked=guest.id_document_masked,
+                nationality=guest.nationality,
+                room_number=(room_info or {}).get("room_number", "-"),
+                actual_check_in_at=stay.actual_check_in_at,
+                expected_check_out_date=_parse_iso_date((booking_info or {}).get("check_out_date")),
+                stay_status=stay.status,
+                is_declared=is_declared,
+                residence_declared_at=guest.residence_declared_at,
+            )
+        )
+
+    return ResidencyExportPreviewResponse(
+        hotel_id=hotel_id,
+        date_from=date_from,
+        date_to=date_to,
+        include_declared=include_declared,
+        total_guests=len(items),
+        undeclared_count=undeclared_count,
+        guests=items,
+    )
+
+
+def generate_residency_export(
+    db: Session,
+    actor: AuthUser,
+    *,
+    file_format: str = "csv",
+    target_date: date | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    include_declared: bool = False,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> tuple[bytes, str, str]:
+    fmt_upper = str(file_format or "csv").strip().upper()
+    if fmt_upper not in ("CSV", "XLSX"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Unsupported export format; choose 'csv' or 'xlsx'",
+        )
+    export_fmt = ResidencyExportFormat(fmt_upper)
+
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    date_from, date_to = _resolve_residency_date_range(target_date, from_date, to_date)
+    rows, _, _ = _query_residency_guest_rows(db, hotel_id, date_from, date_to, include_declared)
+
+    now = datetime.now(timezone.utc)
+    headers = [
+        "STT",
+        "Full Name",
+        "Guest Category",
+        "ID Document Type",
+        "ID Document Number",
+        "Nationality",
+        "Room Number",
+        "Booking Code",
+        "Check-In Time (UTC+7)",
+        "Expected Check-Out",
+        "Stay Status",
+        "Declared At (UTC+7)",
+    ]
+
+    export_rows: list[list[str | int]] = []
+    for idx, (guest, stay, room_info, booking_info) in enumerate(rows, start=1):
+        # Decrypt PII strictly in memory for the export payload; never persist plaintext.
+        try:
+            plain_doc_number = decrypt_document_number(guest.id_document_encrypted)
+        except Exception:
+            plain_doc_number = guest.id_document_masked
+
+        # Preserve original declaration timestamp on re-exports; stamp only if undeclared.
+        if guest.residence_declared_at is None:
+            guest.residence_declared_at = now
+
+        expected_co = _parse_iso_date((booking_info or {}).get("check_out_date"))
+        export_rows.append(
+            [
+                idx,
+                guest.full_name,
+                _classify_guest_category(guest.nationality),
+                guest.id_document_type.value,
+                plain_doc_number,
+                guest.nationality,
+                (room_info or {}).get("room_number", "-"),
+                (booking_info or {}).get("booking_code", str(stay.booking_id)[:8]),
+                _format_vn_datetime(stay.actual_check_in_at or stay.created_at),
+                expected_co.isoformat() if expected_co else "",
+                stay.status.value,
+                _format_vn_datetime(guest.residence_declared_at),
+            ]
+        )
+
+    db.add(
+        ResidencyExportLog(
+            hotel_id=hotel_id,
+            exported_by_staff_id=actor.user_id,
+            date_from=date_from,
+            date_to=date_to,
+            file_format=export_fmt,
+            guest_count=len(rows),
+            exported_at=now,
+        )
+    )
+    db.commit()
+
+    date_suffix = date_from.isoformat() if date_from == date_to else f"{date_from.isoformat()}_to_{date_to.isoformat()}"
+    if export_fmt == ResidencyExportFormat.CSV:
+        sio = io.StringIO()
+        writer = csv.writer(sio)
+        writer.writerow(headers)
+        writer.writerows(export_rows)
+        # UTF-8 BOM ensures Excel opens Vietnamese characters cleanly.
+        return (
+            sio.getvalue().encode("utf-8-sig"),
+            "text/csv; charset=utf-8",
+            f"residency_export_{date_suffix}.csv",
+        )
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Residency Export"
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for row in export_rows:
+        ws.append(row)
+    for col_cells in ws.columns:
+        max_len = max((len(str(c.value or "")) for c in col_cells), default=10)
+        ws.column_dimensions[col_cells[0].column_letter].width = min(max_len + 4, 36)
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    return (
+        bio.getvalue(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        f"residency_export_{date_suffix}.xlsx",
+    )
+
+
+def list_residency_export_history(
+    db: Session,
+    actor: AuthUser,
+    *,
+    limit: int = 20,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> list[ResidencyExportLog]:
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    stmt = (
+        select(ResidencyExportLog)
+        .where(ResidencyExportLog.hotel_id == hotel_id)
+        .order_by(ResidencyExportLog.exported_at.desc())
+        .limit(max(1, min(limit, 100)))
+    )
+    return list(db.scalars(stmt))
+
+
+def list_staff_guest_profiles(
+    db: Session,
+    actor: AuthUser,
+    *,
+    search: str | None = None,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> GuestProfileDirectoryResponse:
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    _backfill_missing_guest_profiles_for_hotel(db, hotel_id)
+
+    stays = list(db.scalars(select(Stay).where(Stay.hotel_id == hotel_id).order_by(Stay.created_at.desc())))
+    if not stays:
+        return GuestProfileDirectoryResponse(hotel_id=hotel_id, total_profiles=0, profiles=[])
+
+    stay_ids = [s.stay_id for s in stays]
+    stay_guests = list(
+        db.scalars(
+            select(StayGuest)
+            .where(StayGuest.stay_id.in_(stay_ids))
+            .order_by(StayGuest.is_primary_guest.desc(), StayGuest.created_at.asc())
+        )
+    )
+
+    rooms = list_hotel_physical_rooms_internal(hotel_id)
+    rooms_by_id = {str(r["physical_room_id"]): r for r in rooms}
+    bookings = list_hotel_bookings_internal(hotel_id)
+    bookings_by_id = {str(b["booking_id"]): b for b in bookings}
+
+    user_cache: dict[str, dict | None] = {}
+    payer_by_booking: dict[str, tuple[uuid.UUID | None, str | None, str | None]] = {}
+    payer_user_ids: set[uuid.UUID] = set()
+    payer_emails: set[str] = set()
+    for bk in bookings:
+        bid_str = str(bk["booking_id"])
+        raw_cid = bk.get("customer_id")
+        payer_uid: uuid.UUID | None = None
+        payer_info: dict | None = None
+        if raw_cid:
+            try:
+                payer_uid = uuid.UUID(str(raw_cid))
+                payer_user_ids.add(payer_uid)
+                if str(payer_uid) not in user_cache:
+                    user_cache[str(payer_uid)] = get_user_internal(payer_uid)
+                payer_info = user_cache[str(payer_uid)]
+            except (ValueError, TypeError):
+                payer_uid = None
+        p_name = (payer_info or {}).get("full_name")
+        p_email = normalize_email((payer_info or {}).get("email"))
+        if p_email:
+            payer_emails.add(p_email)
+        payer_by_booking[bid_str] = (payer_uid, p_name, p_email)
+
+    profile_ids = {g.guest_profile_id for g in stay_guests if g.guest_profile_id is not None}
+    profiles_map: dict[uuid.UUID, GuestProfile] = {}
+    if profile_ids:
+        for p in db.scalars(select(GuestProfile).where(GuestProfile.guest_profile_id.in_(profile_ids))):
+            profiles_map[p.guest_profile_id] = p
+    if payer_user_ids:
+        for p in db.scalars(select(GuestProfile).where(GuestProfile.user_id.in_(payer_user_ids))):
+            profiles_map[p.guest_profile_id] = p
+    if payer_emails:
+        for p in db.scalars(select(GuestProfile).where(GuestProfile.email.in_(payer_emails))):
+            profiles_map[p.guest_profile_id] = p
+
+    guests_by_stay: dict[uuid.UUID, list[StayGuest]] = {}
+    for g in stay_guests:
+        guests_by_stay.setdefault(g.stay_id, []).append(g)
+
+    history_by_profile: dict[uuid.UUID, list[GuestProfileStayHistoryItem]] = {pid: [] for pid in profiles_map}
+    occupant_counts: dict[uuid.UUID, int] = {pid: 0 for pid in profiles_map}
+    payer_counts: dict[uuid.UUID, int] = {pid: 0 for pid in profiles_map}
+    last_stay_map: dict[uuid.UUID, datetime | None] = {pid: None for pid in profiles_map}
+
+    for s in stays:
+        bk = bookings_by_id.get(str(s.booking_id), {})
+        room_info = rooms_by_id.get(str(s.current_physical_room_id)) if s.current_physical_room_id else None
+        room_number = (room_info or {}).get("room_number", "-")
+        payer_uid, payer_name, payer_email = payer_by_booking.get(str(s.booking_id), (None, None, None))
+        s_guests = guests_by_stay.get(s.stay_id, [])
+        occupant_names = [sg.full_name for sg in s_guests]
+        occupant_profile_ids = {sg.guest_profile_id for sg in s_guests if sg.guest_profile_id is not None}
+        stay_ts = s.actual_check_in_at or s.created_at
+        prepaid_amount = int(bk.get("paid_amount") or 0)
+        bk_code = bk.get("booking_code", str(s.booking_id)[:8])
+        ci_date = _parse_iso_date(bk.get("check_in_date"))
+        co_date = _parse_iso_date(bk.get("check_out_date"))
+
+        # Identify which master profiles match the payer of this stay.
+        matching_payer_pids: set[uuid.UUID] = set()
+        for pid, prof in profiles_map.items():
+            if payer_uid is not None and prof.user_id == payer_uid:
+                matching_payer_pids.add(pid)
+            elif payer_email and prof.email and normalize_email(prof.email) == payer_email:
+                matching_payer_pids.add(pid)
+
+        involved_pids = occupant_profile_ids | matching_payer_pids
+        for pid in involved_pids:
+            is_occ = pid in occupant_profile_ids
+            is_pay = pid in matching_payer_pids
+            if is_occ and is_pay:
+                role_in_stay = "PAYER_AND_OCCUPANT"
+            elif is_occ:
+                role_in_stay = "OCCUPANT"
+            else:
+                role_in_stay = "PAYER_ONLY"
+
+            if is_occ:
+                occupant_counts[pid] = occupant_counts.get(pid, 0) + 1
+            if is_pay:
+                payer_counts[pid] = payer_counts.get(pid, 0) + 1
+
+            prev_ts = last_stay_map.get(pid)
+            if prev_ts is None or (stay_ts is not None and stay_ts > prev_ts):
+                last_stay_map[pid] = stay_ts
+
+            sg_for_pid = next((sg for sg in s_guests if sg.guest_profile_id == pid), None)
+            history_by_profile[pid].append(
+                GuestProfileStayHistoryItem(
+                    stay_id=s.stay_id,
+                    booking_id=s.booking_id,
+                    booking_code=bk_code,
+                    room_number=room_number,
+                    check_in_date=ci_date,
+                    check_out_date=co_date,
+                    stay_status=s.status,
+                    role_in_stay=role_in_stay,
+                    payer_name=payer_name,
+                    payer_email=payer_email,
+                    occupant_names=occupant_names,
+                    prepaid_amount=prepaid_amount,
+                    folio_balance_due=s.folio_balance_due,
+                    is_declared=bool(sg_for_pid and sg_for_pid.residence_declared_at is not None),
+                )
+            )
+
+    q = (search or "").strip().lower()
+    items: list[GuestProfileDirectoryItem] = []
+    for pid, prof in profiles_map.items():
+        hist = history_by_profile.get(pid, [])
+        if not hist:
+            continue
+        if q:
+            haystack = " ".join(
+                [
+                    prof.full_name or "",
+                    prof.phone or "",
+                    prof.email or "",
+                    prof.id_document_masked or "",
+                    " ".join(h.booking_code for h in hist),
+                ]
+            ).lower()
+            if q not in haystack:
+                continue
+        items.append(
+            GuestProfileDirectoryItem(
+                guest_profile_id=prof.guest_profile_id,
+                user_id=prof.user_id,
+                full_name=prof.full_name,
+                phone=prof.phone,
+                email=prof.email,
+                id_document_type=prof.id_document_type,
+                id_document_masked=prof.id_document_masked,
+                nationality=prof.nationality,
+                stays_as_occupant=occupant_counts.get(pid, 0),
+                stays_as_payer=payer_counts.get(pid, 0),
+                last_stay_at=last_stay_map.get(pid),
+                stay_history=hist,
+            )
+        )
+
+    items.sort(
+        key=lambda item: (
+            item.last_stay_at or datetime.min.replace(tzinfo=timezone.utc),
+            item.full_name.lower(),
+        ),
+        reverse=True,
+    )
+    return GuestProfileDirectoryResponse(hotel_id=hotel_id, total_profiles=len(items), profiles=items)

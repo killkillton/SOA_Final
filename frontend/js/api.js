@@ -243,6 +243,66 @@
     return parsed;
   }
 
+  async function apiDownload(path, options = {}) {
+    const { fallbackFilename = "export.csv", silentError = false, _retried = false } = options;
+    const reqHeaders = {};
+    if (state.token) {
+      reqHeaders.Authorization = state.token.startsWith("Bearer ") ? state.token : `Bearer ${state.token}`;
+    }
+
+    let resp;
+    try {
+      resp = await fetch(`${state.gatewayUrl}${path}`, { method: "GET", headers: reqHeaders });
+    } catch (err) {
+      const msg = `Cannot reach API Gateway (${state.gatewayUrl})`;
+      if (!silentError) showToast(msg, "error");
+      throw new Error(msg);
+    }
+
+    if (
+      resp.status === 401 &&
+      !_retried &&
+      state.token &&
+      !state.token.startsWith("dev:") &&
+      window.StayFirebaseAuth?.isReady()
+    ) {
+      try {
+        const freshToken = await window.StayFirebaseAuth.getFreshToken(true);
+        if (freshToken) {
+          state.token = freshToken;
+          localStorage.setItem(STORAGE_TOKEN, freshToken);
+          return apiDownload(path, { ...options, _retried: true });
+        }
+      } catch (_) {}
+    }
+
+    if (!resp.ok) {
+      const raw = await resp.text();
+      let parsed = raw;
+      try {
+        parsed = raw ? JSON.parse(raw) : {};
+      } catch (_) {}
+      const message = extractErrorMessage(parsed, resp.status);
+      if (!silentError) showToast(message, "error");
+      throw new Error(message);
+    }
+
+    const disp = resp.headers.get("Content-Disposition") || "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match ? match[1] : fallbackFilename;
+
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return filename;
+  }
+
   function closeModal() {
     const root = document.getElementById("modal-root");
     if (!root) return;
@@ -309,6 +369,7 @@
     hotelCoverSvg,
     showToast,
     apiRequest,
+    apiDownload,
     openModal,
     closeModal,
     openDrawer,

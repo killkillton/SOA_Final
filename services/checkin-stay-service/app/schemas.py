@@ -9,6 +9,7 @@ from app.models import (
     FolioItemType,
     FolioStatus,
     IdDocumentType,
+    ResidencyExportFormat,
     RoomAssignmentReason,
     StayStatus,
 )
@@ -26,6 +27,9 @@ class StayGuestInput(BaseModel):
     id_document_number: str = Field(min_length=3, max_length=64)
     nationality: str = Field(min_length=2, max_length=100)
     is_primary_guest: bool = False
+    phone: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=255)
+    user_id: uuid.UUID | None = None
 
 
 class StayCheckInRequest(BaseModel):
@@ -58,6 +62,7 @@ class StayGuestResponse(BaseModel):
 
     stay_guest_id: uuid.UUID
     stay_id: uuid.UUID
+    guest_profile_id: uuid.UUID | None = None
     full_name: str
     id_document_type: IdDocumentType
     id_document_masked: str
@@ -119,9 +124,26 @@ class StayResponse(BaseModel):
     booking_status: str | None = None
     can_check_in: bool = False
     check_in_block_reason: str | None = None
+    responsibility_summary: "StayResponsibilitySummary | None" = None
     guests: list[StayGuestResponse] = []
     assignments: list[StayRoomAssignmentResponse] = []
     folio_items: list[FolioItemResponse] = []
+
+
+class StayResponsibilitySummary(BaseModel):
+    booking_code: str | None = None
+    payer_user_id: uuid.UUID | None = None
+    payer_name: str | None = None
+    payer_email: str | None = None
+    primary_guest_name: str | None = None
+    booking_rooms_count: int = 1
+    booking_total_amount: int = 0
+    prepaid_online_amount: int = 0
+    remaining_room_balance: int = 0
+    folio_balance_due: int = 0
+    incidental_deposit_amount: int = 0
+    deposit_status: DepositStatus = DepositStatus.NONE
+    occupants_count: int = 0
 
 
 class StayInvalidateRequest(BaseModel):
@@ -255,3 +277,83 @@ class RoomRackResponse(BaseModel):
     summary: StaffOpsSummary
     room_type_groups: list[RoomRackTypeGroup]
     unassigned_stays: list[UnassignedStayItem] = []
+
+
+class ResidencyGuestPreviewItem(BaseModel):
+    stay_guest_id: uuid.UUID
+    stay_id: uuid.UUID
+    booking_id: uuid.UUID
+    booking_code: str
+    full_name: str
+    guest_category: str
+    id_document_type: IdDocumentType
+    id_document_masked: str
+    nationality: str
+    room_number: str
+    actual_check_in_at: datetime | None = None
+    expected_check_out_date: date | None = None
+    stay_status: StayStatus
+    is_declared: bool
+    residence_declared_at: datetime | None = None
+
+
+class ResidencyExportPreviewResponse(BaseModel):
+    hotel_id: uuid.UUID
+    date_from: date
+    date_to: date
+    include_declared: bool
+    total_guests: int
+    undeclared_count: int
+    guests: list[ResidencyGuestPreviewItem] = []
+
+
+class ResidencyExportLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    export_id: uuid.UUID
+    hotel_id: uuid.UUID
+    exported_by_staff_id: uuid.UUID
+    date_from: date | None = None
+    date_to: date | None = None
+    file_format: ResidencyExportFormat
+    guest_count: int
+    exported_at: datetime
+    created_at: datetime
+
+
+class GuestProfileStayHistoryItem(BaseModel):
+    stay_id: uuid.UUID
+    booking_id: uuid.UUID
+    booking_code: str
+    room_number: str
+    check_in_date: date | None = None
+    check_out_date: date | None = None
+    stay_status: StayStatus
+    role_in_stay: str
+    payer_name: str | None = None
+    payer_email: str | None = None
+    occupant_names: list[str] = []
+    prepaid_amount: int = 0
+    folio_balance_due: int = 0
+    is_declared: bool = False
+
+
+class GuestProfileDirectoryItem(BaseModel):
+    guest_profile_id: uuid.UUID
+    user_id: uuid.UUID | None = None
+    full_name: str
+    phone: str | None = None
+    email: str | None = None
+    id_document_type: IdDocumentType | None = None
+    id_document_masked: str | None = None
+    nationality: str | None = None
+    stays_as_occupant: int = 0
+    stays_as_payer: int = 0
+    last_stay_at: datetime | None = None
+    stay_history: list[GuestProfileStayHistoryItem] = []
+
+
+class GuestProfileDirectoryResponse(BaseModel):
+    hotel_id: uuid.UUID
+    total_profiles: int
+    profiles: list[GuestProfileDirectoryItem] = []

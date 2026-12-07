@@ -1,8 +1,8 @@
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, Enum, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +53,11 @@ class FolioItemType(str, enum.Enum):
     ADJUSTMENT = "ADJUSTMENT"
 
 
+class ResidencyExportFormat(str, enum.Enum):
+    CSV = "CSV"
+    XLSX = "XLSX"
+
+
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -100,6 +105,24 @@ class Stay(TimestampMixin, Base):
     handled_by_staff_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
 
+class GuestProfile(TimestampMixin, Base):
+    __tablename__ = "guest_profiles"
+
+    guest_profile_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    id_document_type: Mapped[IdDocumentType | None] = mapped_column(
+        Enum(IdDocumentType, name="id_document_type"),
+        nullable=True,
+    )
+    id_document_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    id_document_masked: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    id_document_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    nationality: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
 class StayGuest(TimestampMixin, Base):
     __tablename__ = "stay_guests"
 
@@ -108,6 +131,12 @@ class StayGuest(TimestampMixin, Base):
         UUID(as_uuid=True),
         ForeignKey("stays.stay_id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    guest_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("guest_profiles.guest_profile_id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -159,6 +188,32 @@ class FolioItem(Base):
     amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
     payment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by_staff_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class ResidencyExportLog(Base):
+    __tablename__ = "residency_export_logs"
+
+    export_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hotel_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    exported_by_staff_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    date_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    date_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    file_format: Mapped[ResidencyExportFormat] = mapped_column(
+        Enum(ResidencyExportFormat, name="residency_export_format"),
+        nullable=False,
+    )
+    guest_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    exported_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

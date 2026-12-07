@@ -12,12 +12,14 @@ from app.schemas import (
     FolioItemResponse,
     SettleDepositRequest,
     StayCheckInRequest,
+    StayGuestInput,
     StayMoveRoomRequest,
     StayResponse,
 )
 from app.security import AuthUser, require_roles
 from app.services import (
     add_folio_item,
+    add_stay_guest,
     checkin_stay,
     checkout_stay,
     get_checkout_preview,
@@ -68,6 +70,16 @@ def checkin_stay_endpoint(
     db: Session = Depends(get_db),
 ) -> StayResponse:
     return checkin_stay(db, stay_id, actor, payload)
+
+
+@router.post("/{stay_id}/guests", response_model=StayResponse)
+def add_stay_guest_endpoint(
+    stay_id: uuid.UUID,
+    payload: StayGuestInput,
+    actor: AuthUser = Depends(staff_dep),
+    db: Session = Depends(get_db),
+) -> StayResponse:
+    return add_stay_guest(db, stay_id, actor, payload)
 
 
 @router.post("/{stay_id}/move-room", response_model=StayResponse)

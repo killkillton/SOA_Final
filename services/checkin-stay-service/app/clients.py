@@ -143,3 +143,14 @@ def list_hotel_bookings_internal(
     if resp.status_code != status.HTTP_200_OK:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to fetch hotel bookings")
     return resp.json()
+
+
+def get_user_internal(user_id: uuid.UUID) -> dict | None:
+    url = f"{settings.auth_service_url.rstrip('/')}/api/v1/internal/users/{user_id}"
+    try:
+        resp = httpx.get(url, headers=_internal_headers(), timeout=2.0)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code != status.HTTP_200_OK:
+        return None
+    return resp.json()

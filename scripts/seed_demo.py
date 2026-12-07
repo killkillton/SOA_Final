@@ -41,7 +41,7 @@ DB_TABLES = {
     ],
     RES_DB: ["booking_logs", "booking_items", "bookings"],
     PAY_DB: ["refunds", "vat_invoices", "payments", "payout_batches"],
-    STAY_DB: ["folio_items", "stay_room_assignments", "stay_guests", "stays"],
+    STAY_DB: ["residency_export_logs", "folio_items", "stay_room_assignments", "stay_guests", "stays", "guest_profiles"],
     NOTIF_DB: ["notification_logs"],
 }
 

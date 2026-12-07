@@ -9,6 +9,7 @@
     formatDateTime,
     showToast,
     apiRequest,
+    apiDownload,
     openModal,
     closeModal,
     openDrawer,
@@ -18,6 +19,11 @@
   let staffTab = "stays";
   let stayFilter = "ALL";
   let selectedHotelId = "";
+  let residencyFromDate = isoDateOffset(0);
+  let residencyToDate = isoDateOffset(0);
+  let residencyIncludeDeclared = false;
+  let residencyFormat = "csv";
+  let guestSearchQuery = "";
 
   async function loadHotelRoomCatalog(hotelId) {
     if (!hotelId) return { roomTypes: [], physicalRooms: [], ratePlansByRt: {} };
@@ -179,6 +185,26 @@
         )
       );
 
+      if (stay.responsibility_summary) {
+        const rs = stay.responsibility_summary;
+        const payerLabel = rs.payer_name
+          ? `${rs.payer_name}${rs.payer_email ? ` (${rs.payer_email})` : ""}`
+          : rs.payer_email || (rs.payer_user_id ? `User ${String(rs.payer_user_id).slice(0, 8)}` : "Counter / Walk-in");
+        sections.push(
+          el(
+            "div",
+            { className: "card", style: "padding:12px 14px" },
+            el("div", { className: "row-between", style: "margin-bottom:6px" },
+              el("strong", { text: "Payer vs. Occupants & Responsibility" }),
+              rs.booking_rooms_count > 1 ? badge(`${rs.booking_rooms_count} rooms in booking`, "info") : null
+            ),
+            el("div", { className: "muted", text: `Payer / Booker: ${payerLabel}` }),
+            el("div", { className: "muted", text: `Named Primary Guest: ${rs.primary_guest_name || "-"} · Registered Occupants: ${rs.occupants_count}` }),
+            el("div", { className: "muted", text: `Prepaid: ${formatVnd(rs.prepaid_online_amount)} / ${formatVnd(rs.booking_total_amount)} · Counter Folio Due: ${formatVnd(rs.folio_balance_due)}` })
+          )
+        );
+      }
+
       const isCheckInBlocked =
         stay.status !== "CHECKED_IN" &&
         stay.status !== "CHECKED_OUT" &&
@@ -233,21 +259,91 @@
             : el("option", { value: "", text: "No AVAILABLE physical rooms" })
         );
         const depositIn = el("input", { type: "number", min: 0, step: 100000, value: 500000 });
-        const guestNameIn = el("input", { type: "text", value: booking?.primary_guest_name || "" });
-        const docTypeSel = el(
-          "select",
-          {},
-          el("option", { value: "CCCD", text: "CCCD (National ID)" }),
-          el("option", { value: "PASSPORT", text: "Passport" }),
-          el("option", { value: "STUDENT_ID", text: "Student ID" })
-        );
-        const docNumIn = el("input", { type: "text", placeholder: "e.g. 079203001234" });
-        const natIn = el("input", { type: "text", value: "Vietnam" });
+        const guestsHost = el("div", { style: "display:flex;flex-direction:column;gap:10px;margin-top:12px" });
+        const guestForms = [];
+
+        function addGuestRow(isPrimary, defaults = {}) {
+          const nameIn = el("input", { type: "text", value: defaults.fullName || "" });
+          const docTypeSel = el(
+            "select",
+            {},
+            el("option", { value: "CCCD", text: "CCCD (National ID)" }),
+            el("option", { value: "PASSPORT", text: "Passport" }),
+            el("option", { value: "STUDENT_ID", text: "Student ID" })
+          );
+          const docNumIn = el("input", { type: "text", placeholder: "e.g. 079203001234" });
+          const natIn = el("input", { type: "text", value: "Vietnam" });
+          const phoneIn = el("input", { type: "tel", value: defaults.phone || "", placeholder: "Optional phone" });
+          const emailIn = el("input", { type: "email", value: defaults.email || "", placeholder: "Optional email" });
+
+          const entry = { isPrimary, nameIn, docTypeSel, docNumIn, natIn, phoneIn, emailIn };
+          guestForms.push(entry);
+
+          const removeBtn = !isPrimary
+            ? el("button", {
+                type: "button",
+                className: "btn btn-ghost btn-sm",
+                style: "color:var(--danger)",
+                text: "Remove",
+                onClick: () => {
+                  const idx = guestForms.indexOf(entry);
+                  if (idx >= 0) guestForms.splice(idx, 1);
+                  rowCard.remove();
+                },
+              })
+            : null;
+
+          const rowCard = el(
+            "div",
+            { className: "summary-box" },
+            el("div", { className: "row-between", style: "margin-bottom:8px" },
+              el("strong", { text: isPrimary ? "Primary Occupant" : "Companion Guest" }),
+              removeBtn
+            ),
+            el(
+              "div",
+              { className: "form-grid" },
+              el("div", { className: "field" }, el("label", { text: "Full Name" }), nameIn),
+              el("div", { className: "field" }, el("label", { text: "Document Type" }), docTypeSel),
+              el("div", { className: "field" }, el("label", { text: "Document Number (AES encrypted)" }), docNumIn),
+              el("div", { className: "field" }, el("label", { text: "Nationality" }), natIn),
+              el("div", { className: "field" }, el("label", { text: "Phone" }), phoneIn),
+              el("div", { className: "field" }, el("label", { text: "Email" }), emailIn)
+            )
+          );
+          guestsHost.appendChild(rowCard);
+        }
+
+        addGuestRow(true, {
+          fullName: booking?.primary_guest_name || "",
+          phone: booking?.primary_guest_phone || "",
+          email: booking?.primary_guest_email || "",
+        });
+
+        const addCompanionBtn = el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          text: "+ Add Companion Guest",
+          onClick: () => addGuestRow(false),
+        });
 
         const checkInBtn = el("button", { type: "button", className: "btn btn-success", text: "Complete Check-In" });
         checkInBtn.onclick = async () => {
           if (!roomSelect.value) {
             showToast("No AVAILABLE physical room to assign.", "error");
+            return;
+          }
+          const guestsPayload = guestForms.map((gf) => ({
+            full_name: gf.nameIn.value.trim(),
+            id_document_type: gf.docTypeSel.value,
+            id_document_number: gf.docNumIn.value.trim(),
+            nationality: gf.natIn.value.trim(),
+            is_primary_guest: gf.isPrimary,
+            phone: gf.phoneIn.value.trim() || null,
+            email: gf.emailIn.value.trim() || null,
+          }));
+          if (guestsPayload.some((g) => !g.full_name || g.id_document_number.length < 3)) {
+            showToast("Please enter full name and valid ID number for every guest.", "error");
             return;
           }
           checkInBtn.disabled = true;
@@ -256,15 +352,7 @@
               body: {
                 physical_room_id: roomSelect.value,
                 incidental_deposit_amount: Number(depositIn.value || 0),
-                guests: [
-                  {
-                    full_name: guestNameIn.value.trim(),
-                    id_document_type: docTypeSel.value,
-                    id_document_number: docNumIn.value.trim(),
-                    nationality: natIn.value.trim(),
-                    is_primary_guest: true,
-                  },
-                ],
+                guests: guestsPayload,
               },
             });
             showToast("Guest checked in successfully!", "success");
@@ -279,18 +367,15 @@
           el(
             "div",
             { className: "card" },
-            el("h4", { className: "card-title", style: "margin-bottom:12px", text: "Assign Room & Declare Guest ID" }),
+            el("h4", { className: "card-title", style: "margin-bottom:12px", text: "Assign Room & Declare Guest IDs" }),
             el(
               "div",
               { className: "form-grid" },
               el("div", { className: "field" }, el("label", { text: "Assign Room" }), roomSelect),
-              el("div", { className: "field" }, el("label", { text: "Incidental Deposit (VND)" }), depositIn),
-              el("div", { className: "field" }, el("label", { text: "Primary Guest Name" }), guestNameIn),
-              el("div", { className: "field" }, el("label", { text: "Document Type" }), docTypeSel),
-              el("div", { className: "field" }, el("label", { text: "Document Number (AES encrypted)" }), docNumIn),
-              el("div", { className: "field" }, el("label", { text: "Nationality" }), natIn)
+              el("div", { className: "field" }, el("label", { text: "Incidental Deposit (VND)" }), depositIn)
             ),
-            el("div", { style: "margin-top:14px" }, checkInBtn)
+            guestsHost,
+            el("div", { className: "row-between", style: "margin-top:14px" }, addCompanionBtn, checkInBtn)
           )
         );
       }
@@ -307,16 +392,83 @@
               el(
                 "table",
                 {},
-                el("thead", {}, el("tr", {}, el("th", { text: "Guest" }), el("th", { text: "Doc" }), el("th", { text: "Masked ID" }), el("th", { text: "Nationality" }))),
+                el("thead", {}, el("tr", {}, el("th", { text: "Guest" }), el("th", { text: "Doc" }), el("th", { text: "Masked ID" }), el("th", { text: "Nationality" }), el("th", { text: "Residency" }))),
                 el(
                   "tbody",
                   {},
                   stay.guests.map((g) =>
-                    el("tr", {}, el("td", { text: g.full_name }), el("td", { text: g.id_document_type }), el("td", { text: g.id_document_masked }), el("td", { text: g.nationality }))
+                    el(
+                      "tr",
+                      {},
+                      el("td", { text: g.full_name }),
+                      el("td", { text: g.id_document_type }),
+                      el("td", { text: g.id_document_masked }),
+                      el("td", { text: g.nationality }),
+                      el("td", {}, g.residence_declared_at ? badge("Declared", "success") : badge("Undeclared", "warning"))
+                    )
                   )
                 )
               )
             )
+          )
+        );
+      }
+
+      if (stay.status === "CHECKED_IN") {
+        const compNameIn = el("input", { type: "text", placeholder: "Companion full name" });
+        const compDocTypeSel = el(
+          "select",
+          {},
+          el("option", { value: "CCCD", text: "CCCD (National ID)" }),
+          el("option", { value: "PASSPORT", text: "Passport" }),
+          el("option", { value: "STUDENT_ID", text: "Student ID" })
+        );
+        const compDocNumIn = el("input", { type: "text", placeholder: "e.g. 079203005678" });
+        const compNatIn = el("input", { type: "text", value: "Vietnam" });
+        const compPhoneIn = el("input", { type: "tel", placeholder: "Optional phone" });
+        const compEmailIn = el("input", { type: "email", placeholder: "Optional email" });
+        const addCompBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Add Companion Guest" });
+        addCompBtn.onclick = async () => {
+          if (!compNameIn.value.trim() || compDocNumIn.value.trim().length < 3) {
+            showToast("Please enter guest name and valid document number.", "error");
+            return;
+          }
+          addCompBtn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/guests`, {
+              body: {
+                full_name: compNameIn.value.trim(),
+                id_document_type: compDocTypeSel.value,
+                id_document_number: compDocNumIn.value.trim(),
+                nationality: compNatIn.value.trim() || "Vietnam",
+                is_primary_guest: false,
+                phone: compPhoneIn.value.trim() || null,
+                email: compEmailIn.value.trim() || null,
+              },
+            });
+            showToast("Companion guest added to stay.", "success");
+            await refreshDrawer();
+            onChanged();
+          } finally {
+            addCompBtn.disabled = false;
+          }
+        };
+        sections.push(
+          el(
+            "div",
+            { className: "card" },
+            el("h4", { className: "card-title", style: "margin-bottom:10px", text: "Add Companion Guest" }),
+            el(
+              "div",
+              { className: "form-grid" },
+              el("div", { className: "field" }, el("label", { text: "Full Name" }), compNameIn),
+              el("div", { className: "field" }, el("label", { text: "Document Type" }), compDocTypeSel),
+              el("div", { className: "field" }, el("label", { text: "Document Number (AES encrypted)" }), compDocNumIn),
+              el("div", { className: "field" }, el("label", { text: "Nationality" }), compNatIn),
+              el("div", { className: "field" }, el("label", { text: "Phone" }), compPhoneIn),
+              el("div", { className: "field" }, el("label", { text: "Email" }), compEmailIn)
+            ),
+            el("div", { style: "margin-top:10px" }, addCompBtn)
           )
         );
       }
@@ -610,6 +762,8 @@
         [
           ["stays", "Stays & Arrivals"],
           ["bookings", "Bookings & VAT Desk"],
+          ["residency", "Residency Export (VNeID/ASM)"],
+          ["guests", "Guest Directory"],
         ].map(([id, label]) =>
           el("button", {
             type: "button",
@@ -684,7 +838,7 @@
               )
             : el("div", { className: "empty-state", text: "No stays found matching this filter." })
         );
-      } else {
+      } else if (staffTab === "bookings") {
         const scopedBookings = selectedHotelId ? bookings.filter((b) => b.hotel_id === selectedHotelId) : bookings;
         const vatLists = await Promise.all(
           scopedBookings.map((b) =>
@@ -757,6 +911,320 @@
               )
             : el("div", { className: "empty-state", text: "No bookings found for this property." })
         );
+      } else if (staffTab === "residency") {
+        const fromIn = el("input", { type: "date", value: residencyFromDate });
+        const toIn = el("input", { type: "date", value: residencyToDate });
+        const incCheck = el("input", { type: "checkbox", checked: residencyIncludeDeclared });
+        const fmtSel = el(
+          "select",
+          { style: "width:auto;min-width:140px" },
+          el("option", { value: "csv", text: "CSV (.csv)" }),
+          el("option", { value: "xlsx", text: "Excel (.xlsx)" })
+        );
+        fmtSel.value = residencyFormat;
+
+        const refreshBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Refresh Preview" });
+        const downloadBtn = el("button", { type: "button", className: "btn btn-primary btn-sm", text: "Download Export" });
+        const previewHost = el("div");
+        const historyHost = el("div");
+
+        function buildResidencyParams(extra = {}) {
+          const params = new URLSearchParams({
+            from_date: residencyFromDate,
+            to_date: residencyToDate,
+            include_declared: String(residencyIncludeDeclared),
+          });
+          Object.entries(extra).forEach(([k, v]) => params.set(k, String(v)));
+          if (["HOTEL_PARTNER", "ADMIN"].includes(state.user?.role) && selectedHotelId) {
+            params.set("hotel_id", selectedHotelId);
+          }
+          return params.toString();
+        }
+
+        async function loadResidencyData() {
+          const historyQs = ["HOTEL_PARTNER", "ADMIN"].includes(state.user?.role) && selectedHotelId
+            ? `?hotel_id=${encodeURIComponent(selectedHotelId)}`
+            : "";
+          const [preview, history] = await Promise.all([
+            apiRequest("GET", `/api/v1/staff/residency-export/preview?${buildResidencyParams()}`),
+            apiRequest("GET", `/api/v1/staff/residency-export/history${historyQs}`, { silentError: true }).catch(() => []),
+          ]);
+
+          setChildren(
+            previewHost,
+            el(
+              "div",
+              { className: "card", style: "margin-bottom:16px" },
+              el(
+                "div",
+                { className: "row-between", style: "margin-bottom:10px;flex-wrap:wrap;gap:8px" },
+                el("h3", { className: "card-title", text: `Guests Ready for VNeID / ASM Export (${preview.total_guests})` }),
+                el(
+                  "div",
+                  { className: "row-gap-sm" },
+                  badge(`Undeclared: ${preview.undeclared_count}`, preview.undeclared_count > 0 ? "warning" : "success"),
+                  badge("Preview: Masked IDs · Export: Decrypted in Memory", "info")
+                )
+              ),
+              preview.guests?.length
+                ? el(
+                    "div",
+                    { className: "table-wrap" },
+                    el(
+                      "table",
+                      {},
+                      el(
+                        "thead",
+                        {},
+                        el(
+                          "tr",
+                          {},
+                          el("th", { text: "Guest" }),
+                          el("th", { text: "Category" }),
+                          el("th", { text: "ID Type" }),
+                          el("th", { text: "ID (Masked in Preview)" }),
+                          el("th", { text: "Nationality" }),
+                          el("th", { text: "Room" }),
+                          el("th", { text: "Check-In Time" }),
+                          el("th", { text: "Declaration Status" })
+                        )
+                      ),
+                      el(
+                        "tbody",
+                        {},
+                        preview.guests.map((g) =>
+                          el(
+                            "tr",
+                            {},
+                            el("td", {}, el("strong", { text: g.full_name }), el("div", { className: "muted", text: g.booking_code })),
+                            el("td", {}, badge(g.guest_category, g.guest_category === "FOREIGN" ? "info" : "neutral")),
+                            el("td", { text: g.id_document_type }),
+                            el("td", {}, el("code", { text: g.id_document_masked })),
+                            el("td", { text: g.nationality }),
+                            el("td", { text: g.room_number ? `#${g.room_number}` : "-" }),
+                            el("td", { text: formatDateTime(g.actual_check_in_at) }),
+                            el(
+                              "td",
+                              {},
+                              g.is_declared
+                                ? el("div", {}, badge("Declared", "success"), el("div", { className: "muted", style: "font-size:0.72rem", text: formatDateTime(g.residence_declared_at) }))
+                                : badge("Undeclared", "warning")
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                : el("p", { className: "muted", text: "No guests match this residency export filter." })
+            )
+          );
+
+          setChildren(
+            historyHost,
+            el(
+              "div",
+              { className: "card" },
+              el("h3", { className: "card-title", style: "margin-bottom:10px", text: "Recent Residency Export History" }),
+              history.length
+                ? el(
+                    "div",
+                    { className: "table-wrap" },
+                    el(
+                      "table",
+                      {},
+                      el(
+                        "thead",
+                        {},
+                        el("tr", {}, el("th", { text: "Exported At" }), el("th", { text: "Date Range" }), el("th", { text: "Format" }), el("th", { text: "Guests" }))
+                      ),
+                      el(
+                        "tbody",
+                        {},
+                        history.map((h) =>
+                          el(
+                            "tr",
+                            {},
+                            el("td", { text: formatDateTime(h.exported_at) }),
+                            el("td", { text: `${h.date_from || "-"} -> ${h.date_to || "-"}` }),
+                            el("td", {}, badge(h.file_format, "info")),
+                            el("td", { text: String(h.guest_count) })
+                          )
+                        )
+                      )
+                    )
+                  )
+                : el("p", { className: "muted", text: "No residency exports recorded yet." })
+            )
+          );
+        }
+
+        fromIn.addEventListener("change", () => {
+          residencyFromDate = fromIn.value || isoDateOffset(0);
+          loadResidencyData();
+        });
+        toIn.addEventListener("change", () => {
+          residencyToDate = toIn.value || residencyFromDate;
+          loadResidencyData();
+        });
+        incCheck.addEventListener("change", () => {
+          residencyIncludeDeclared = incCheck.checked;
+          loadResidencyData();
+        });
+        fmtSel.addEventListener("change", () => {
+          residencyFormat = fmtSel.value;
+        });
+        refreshBtn.onclick = loadResidencyData;
+        downloadBtn.onclick = async () => {
+          downloadBtn.disabled = true;
+          try {
+            const filename = await apiDownload(
+              `/api/v1/staff/residency-export?${buildResidencyParams({ format: residencyFormat })}`,
+              { fallbackFilename: `residency_export.${residencyFormat}` }
+            );
+            showToast(`Exported ${filename}`, "success");
+            await loadResidencyData();
+          } finally {
+            downloadBtn.disabled = false;
+          }
+        };
+
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card", style: "margin-bottom:16px" },
+            el(
+              "div",
+              { className: "form-grid" },
+              el("div", { className: "field" }, el("label", { text: "From Date" }), fromIn),
+              el("div", { className: "field" }, el("label", { text: "To Date" }), toIn),
+              el("div", { className: "field" }, el("label", { text: "File Format" }), fmtSel)
+            ),
+            el(
+              "div",
+              { className: "row-between", style: "margin-top:12px;flex-wrap:wrap;gap:10px" },
+              el("label", { className: "check-label" }, incCheck, "Include already declared guests"),
+              el("div", { className: "row-gap-sm" }, refreshBtn, downloadBtn)
+            )
+          ),
+          previewHost,
+          historyHost
+        );
+
+        await loadResidencyData();
+      } else if (staffTab === "guests") {
+        const searchIn = el("input", {
+          type: "text",
+          value: guestSearchQuery,
+          placeholder: "Search name, phone, email, masked ID, booking...",
+          style: "min-width:260px",
+        });
+        const searchBtn = el("button", { type: "button", className: "btn btn-primary btn-sm", text: "Search" });
+        const listHost = el("div");
+
+        async function loadGuestDirectory() {
+          const params = new URLSearchParams();
+          if (guestSearchQuery.trim()) params.set("search", guestSearchQuery.trim());
+          if (["HOTEL_PARTNER", "ADMIN"].includes(state.user?.role) && selectedHotelId) {
+            params.set("hotel_id", selectedHotelId);
+          }
+          const qs = params.toString() ? `?${params.toString()}` : "";
+          const data = await apiRequest("GET", `/api/v1/staff/guest-profiles${qs}`);
+
+          if (!data.profiles?.length) {
+            setChildren(listHost, el("div", { className: "empty-state", text: "No master guest profiles found for this property." }));
+            return;
+          }
+
+          setChildren(
+            listHost,
+            data.profiles.map((p) =>
+              el(
+                "div",
+                { className: "card", style: "margin-bottom:14px" },
+                el(
+                  "div",
+                  { className: "row-between", style: "margin-bottom:8px;flex-wrap:wrap;gap:8px" },
+                  el(
+                    "div",
+                    {},
+                    el("strong", { style: "font-size:1.05rem", text: p.full_name }),
+                    el("div", { className: "muted", text: `${p.id_document_type || "-"}: ${p.id_document_masked || "-"} · ${p.nationality || "-"}` }),
+                    (p.phone || p.email) ? el("div", { className: "muted", text: `${p.phone || ""}${p.phone && p.email ? " · " : ""}${p.email || ""}` }) : null
+                  ),
+                  el(
+                    "div",
+                    { className: "row-gap-sm" },
+                    badge(`Occupant: ${p.stays_as_occupant}`, "info"),
+                    badge(`Payer: ${p.stays_as_payer}`, p.stays_as_payer > 0 ? "success" : "neutral")
+                  )
+                ),
+                el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el(
+                      "thead",
+                      {},
+                      el(
+                        "tr",
+                        {},
+                        el("th", { text: "Booking" }),
+                        el("th", { text: "Room" }),
+                        el("th", { text: "Dates" }),
+                        el("th", { text: "Role" }),
+                        el("th", { text: "Payer (A)" }),
+                        el("th", { text: "Occupants (B, C...)" }),
+                        el("th", { text: "Prepaid / Folio Due" })
+                      )
+                    ),
+                    el(
+                      "tbody",
+                      {},
+                      p.stay_history.map((h) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", {}, el("strong", { text: h.booking_code }), el("div", {}, badge(h.stay_status))),
+                          el("td", { text: h.room_number ? `#${h.room_number}` : "-" }),
+                          el("td", { text: `${h.check_in_date || "-"} -> ${h.check_out_date || "-"}` }),
+                          el("td", {}, badge(h.role_in_stay, h.role_in_stay === "PAYER_AND_OCCUPANT" ? "success" : h.role_in_stay === "PAYER_ONLY" ? "warning" : "info")),
+                          el("td", { text: h.payer_name || h.payer_email || "-" }),
+                          el("td", { text: h.occupant_names?.length ? h.occupant_names.join(", ") : "-" }),
+                          el("td", { text: `${formatVnd(h.prepaid_amount)} / ${formatVnd(h.folio_balance_due)}` })
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          );
+        }
+
+        searchBtn.onclick = () => {
+          guestSearchQuery = searchIn.value;
+          loadGuestDirectory();
+        };
+        searchIn.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            guestSearchQuery = searchIn.value;
+            loadGuestDirectory();
+          }
+        });
+
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card row-between", style: "margin-bottom:16px;flex-wrap:wrap;gap:10px" },
+            el("div", {}, el("strong", { text: "Master Guest Directory" }), el("div", { className: "muted", text: "Unified guest profiles showing Payer vs. Occupant responsibility across stays." })),
+            el("div", { className: "row-gap-sm" }, searchIn, searchBtn)
+          ),
+          listHost
+        );
+
+        await loadGuestDirectory();
       }
     }
 
