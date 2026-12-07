@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 import httpx
 from fastapi import HTTPException, status
@@ -107,4 +108,38 @@ def create_extra_charge_payment(booking_id: uuid.UUID, hotel_id: uuid.UUID, amou
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Payment service unavailable") from exc
     if resp.status_code not in (status.HTTP_200_OK, status.HTTP_201_CREATED):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to record extra charge payment")
+    return resp.json()
+
+
+def list_hotel_physical_rooms_internal(hotel_id: uuid.UUID) -> list[dict]:
+    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/hotels/{hotel_id}/physical-rooms"
+    try:
+        resp = httpx.get(url, headers=_internal_headers(), timeout=10.0)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Room service unavailable") from exc
+    if resp.status_code != status.HTTP_200_OK:
+        raise HTTPException(
+            status_code=resp.status_code if 400 <= resp.status_code < 500 else status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to fetch hotel physical rooms",
+        )
+    return resp.json()
+
+
+def list_hotel_bookings_internal(
+    hotel_id: uuid.UUID,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> list[dict]:
+    url = f"{settings.booking_service_url.rstrip('/')}/api/v1/internal/bookings/by-hotel/{hotel_id}"
+    params: dict[str, str] = {}
+    if start_date is not None:
+        params["start_date"] = start_date.isoformat()
+    if end_date is not None:
+        params["end_date"] = end_date.isoformat()
+    try:
+        resp = httpx.get(url, params=params, headers=_internal_headers(), timeout=10.0)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Booking service unavailable") from exc
+    if resp.status_code != status.HTTP_200_OK:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to fetch hotel bookings")
     return resp.json()

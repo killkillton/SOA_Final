@@ -1136,3 +1136,16 @@ def mark_booking_overpaid_conflict(db: Session, booking_id: uuid.UUID) -> Bookin
     db.commit()
     db.refresh(booking)
     return _build_booking_response(db, booking)
+
+
+def list_hotel_bookings_internal(
+    db: Session,
+    hotel_id: uuid.UUID,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> list[BookingResponse]:
+    stmt = select(Booking).where(Booking.hotel_id == hotel_id)
+    if start_date is not None and end_date is not None:
+        stmt = stmt.where(Booking.check_in_date < end_date, Booking.check_out_date > start_date)
+    rows = list(db.scalars(stmt.order_by(Booking.check_in_date.asc(), Booking.created_at.asc())))
+    return [_build_booking_response(db, b) for b in rows]

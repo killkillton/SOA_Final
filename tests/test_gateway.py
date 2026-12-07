@@ -33,6 +33,9 @@ def test_gateway_routing_internal_block_and_rate_limit(load_service, monkeypatch
 
         routes = [
             ("/api/v1/auth/verify", "http://auth-user-service:8001/api/v1/auth/verify"),
+            ("/api/v1/staff", "http://auth-user-service:8001/api/v1/staff"),
+            ("/api/v1/staff/floor-map", "http://checkin-stay-service:8005/api/v1/staff/floor-map"),
+            ("/api/v1/staff/room-rack", "http://checkin-stay-service:8005/api/v1/staff/room-rack"),
             ("/api/v1/admin/student-verifications", "http://auth-user-service:8001/api/v1/admin/student-verifications"),
             ("/api/v1/hotels", "http://room-inventory-service:8002/api/v1/hotels"),
             ("/api/v1/admin/hotels/1/status", "http://room-inventory-service:8002/api/v1/admin/hotels/1/status"),

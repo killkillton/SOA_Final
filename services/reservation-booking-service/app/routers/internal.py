@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from app.security import verify_internal_api_key
 from app.services import (
     apply_payment_succeeded,
     get_booking_internal,
+    list_hotel_bookings_internal,
     mark_booking_checked_in,
     mark_booking_completed,
     mark_booking_overpaid_conflict,
@@ -20,6 +22,16 @@ router = APIRouter(
     tags=["internal"],
     dependencies=[Depends(verify_internal_api_key)],
 )
+
+
+@router.get("/by-hotel/{hotel_id}", response_model=list[BookingResponse])
+def get_internal_bookings_by_hotel(
+    hotel_id: uuid.UUID,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    db: Session = Depends(get_db),
+) -> list[BookingResponse]:
+    return list_hotel_bookings_internal(db, hotel_id, start_date=start_date, end_date=end_date)
 
 
 @router.get("/{booking_id}", response_model=BookingResponse)

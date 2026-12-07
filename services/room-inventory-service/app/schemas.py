@@ -121,6 +121,17 @@ class PhysicalRoomResponse(BaseModel):
     updated_at: datetime | None
 
 
+class InternalHotelPhysicalRoomResponse(BaseModel):
+    physical_room_id: uuid.UUID
+    room_type_id: uuid.UUID
+    room_type_name: str
+    base_price: int
+    room_number: str
+    floor: int | None
+    is_near_elevator: bool
+    status: PhysicalRoomStatus
+
+
 class RatePlanCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     target_segment: CustomerSegment | None = None

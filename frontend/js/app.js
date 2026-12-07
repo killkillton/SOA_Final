@@ -481,6 +481,7 @@
         ["admin", "Admin"],
         ["partner", "Partner Portal"],
         ["staff", "Front Desk"],
+        ["rack", "Room Rack & Floor Map"],
         ["explore", "Explore"],
       ];
     }
@@ -488,12 +489,14 @@
       return [
         ["partner", "Partner Portal"],
         ["staff", "Front Desk"],
+        ["rack", "Room Rack & Floor Map"],
         ["explore", "Explore"],
       ];
     }
     if (role === "HOTEL_STAFF") {
       return [
         ["staff", "Front Desk"],
+        ["rack", "Room Rack & Floor Map"],
         ["explore", "Explore"],
       ];
     }
@@ -580,7 +583,7 @@
   }
 
   async function navigate(routeId) {
-    const allowed = new Set(["login", "explore", "trips", "partner", "staff", "admin", "vnpay-return"]);
+    const allowed = new Set(["login", "explore", "trips", "partner", "staff", "rack", "admin", "vnpay-return"]);
     const target = allowed.has(routeId) ? routeId : "login";
     state.route = target;
     if (target !== "vnpay-return") {
@@ -607,6 +610,8 @@
       await window.StayPartnerViews.renderPartnerView(root);
     } else if (target === "staff") {
       await window.StayStaffViews.renderFrontDeskView(root);
+    } else if (target === "rack") {
+      await window.StayRackViews.renderRackAndMapView(root);
     } else if (target === "admin") {
       await window.StayAdminViews.renderAdminView(root);
     }

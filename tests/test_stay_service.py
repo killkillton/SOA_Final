@@ -329,3 +329,176 @@ def test_cancelled_booking_qr_blocked_and_late_checkout_fee_auto_posted(load_ser
                 assert False, "Expected 409 conflict when late checkout fee is unpaid"
             except Exception as exc:
                 assert getattr(exc, "status_code", None) == 409
+
+
+def test_staff_floor_map_and_room_rack_multi_tenant_isolation(load_service, monkeypatch):
+    with load_service("services/checkin-stay-service") as svc:
+        hotel_id = uuid.uuid4()
+        other_hotel_id = uuid.uuid4()
+        rt_deluxe = uuid.uuid4()
+        rt_suite = uuid.uuid4()
+        rm_101 = uuid.uuid4()
+        rm_201 = uuid.uuid4()
+        rm_202 = uuid.uuid4()
+
+        b_in = uuid.uuid4()
+        b_item_in = uuid.uuid4()
+        b_wait = uuid.uuid4()
+        b_item_wait = uuid.uuid4()
+
+        stay_in = svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(b_in), "booking_item_id": str(b_item_in), "hotel_id": str(hotel_id)},
+        ).json()
+        svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(b_wait), "booking_item_id": str(b_item_wait), "hotel_id": str(hotel_id)},
+        )
+
+        today_vn = datetime.now(svc.services.VN_TZ).date()
+        bookings_list = [
+            {
+                "booking_id": str(b_in),
+                "booking_code": "BK-IN101",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Nguyen Van A",
+                "primary_guest_phone": "0901112222",
+                "check_in_date": today_vn.isoformat(),
+                "check_out_date": (today_vn + timedelta(days=2)).isoformat(),
+                "room_subtotal": 1_200_000,
+                "service_charge": 60_000,
+                "vat_amount": 126_000,
+                "total_amount": 1_386_000,
+                "paid_amount": 1_386_000,
+                "items": [
+                    {
+                        "item_id": str(b_item_in),
+                        "room_type_id": str(rt_deluxe),
+                        "unit_price_snapshot": 1_200_000,
+                        "subtotal": 1_386_000,
+                        "policy_snapshot_json": {"check_out_time": "12:00"},
+                    }
+                ],
+            },
+            {
+                "booking_id": str(b_wait),
+                "booking_code": "BK-WAIT201",
+                "hotel_id": str(hotel_id),
+                "source": "OTA",
+                "status": "CONFIRMED",
+                "primary_guest_name": "Tran Thi B",
+                "primary_guest_phone": "0903334444",
+                "check_in_date": today_vn.isoformat(),
+                "check_out_date": (today_vn + timedelta(days=1)).isoformat(),
+                "room_subtotal": 2_400_000,
+                "service_charge": 120_000,
+                "vat_amount": 252_000,
+                "total_amount": 2_772_000,
+                "paid_amount": 2_772_000,
+                "items": [
+                    {
+                        "item_id": str(b_item_wait),
+                        "room_type_id": str(rt_suite),
+                        "unit_price_snapshot": 2_400_000,
+                        "subtotal": 2_772_000,
+                        "policy_snapshot_json": {"check_out_time": "12:00"},
+                    }
+                ],
+            },
+        ]
+
+        monkeypatch.setattr(svc.services, "get_booking", lambda bid: next(b for b in bookings_list if b["booking_id"] == str(bid)))
+        monkeypatch.setattr(svc.services, "update_physical_room_status", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(svc.services, "mark_booking_checked_in", lambda *_args, **_kwargs: None)
+
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=hotel_id)
+        svc.client.post(
+            f"/api/v1/stays/{stay_in['stay_id']}/check-in",
+            json={
+                "physical_room_id": str(rm_101),
+                "incidental_deposit_amount": 500_000,
+                "guests": [
+                    {
+                        "full_name": "Nguyen Van A",
+                        "id_document_type": "CCCD",
+                        "id_document_number": "079203009999",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": True,
+                    }
+                ],
+            },
+        )
+
+        rooms_payload = [
+            {
+                "physical_room_id": str(rm_101),
+                "room_type_id": str(rt_deluxe),
+                "room_type_name": "Deluxe King",
+                "base_price": 1_200_000,
+                "room_number": "101",
+                "floor": 1,
+                "is_near_elevator": True,
+                "status": "OCCUPIED",
+            },
+            {
+                "physical_room_id": str(rm_201),
+                "room_type_id": str(rt_suite),
+                "room_type_name": "Premier Suite",
+                "base_price": 2_400_000,
+                "room_number": "201",
+                "floor": 2,
+                "is_near_elevator": False,
+                "status": "AVAILABLE",
+            },
+            {
+                "physical_room_id": str(rm_202),
+                "room_type_id": str(rt_suite),
+                "room_type_name": "Premier Suite",
+                "base_price": 2_400_000,
+                "room_number": "202",
+                "floor": 2,
+                "is_near_elevator": False,
+                "status": "CLEANING",
+            },
+        ]
+
+        seen_hotel_ids = []
+
+        def fake_rooms(hid):
+            seen_hotel_ids.append(hid)
+            return rooms_payload
+
+        monkeypatch.setattr(svc.services, "list_hotel_physical_rooms_internal", fake_rooms)
+        monkeypatch.setattr(svc.services, "list_hotel_bookings_internal", lambda _hid, **_kw: bookings_list)
+
+        # HOTEL_STAFF passing forged ?hotel_id=<other_hotel_id> must still use actor.hotel_id (BR-15).
+        fm_resp = svc.client.get(f"/api/v1/staff/floor-map?hotel_id={other_hotel_id}")
+        assert fm_resp.status_code == 200
+        fm = fm_resp.json()
+        assert fm["hotel_id"] == str(hotel_id)
+        assert seen_hotel_ids[-1] == hotel_id
+        assert fm["summary"]["arrivals_today"] == 2
+        assert fm["summary"]["in_house_count"] == 1
+        assert fm["summary"]["occupied_rooms"] == 1
+        assert fm["summary"]["available_rooms"] == 1
+        assert fm["summary"]["cleaning_rooms"] == 1
+        assert len(fm["floors"]) == 2
+        assert fm["floors"][0]["label"] == "Floor 1"
+        assert fm["floors"][0]["rooms"][0]["active_stay"]["guest_name"] == "Nguyen Van A"
+        assert fm["floors"][1]["label"] == "Floor 2"
+
+        rk_resp = svc.client.get(f"/api/v1/staff/room-rack?start_date={today_vn.isoformat()}&days=7&hotel_id={other_hotel_id}")
+        assert rk_resp.status_code == 200
+        rk = rk_resp.json()
+        assert rk["hotel_id"] == str(hotel_id)
+        assert len(rk["dates"]) == 7
+        assert len(rk["room_type_groups"]) == 2
+        deluxe_group = next(g for g in rk["room_type_groups"] if g["room_type_name"] == "Deluxe King")
+        assert deluxe_group["rooms"][0]["blocks"][0]["booking_code"] == "BK-IN101"
+        assert len(rk["unassigned_stays"]) == 1
+        assert rk["unassigned_stays"][0]["booking_code"] == "BK-WAIT201"
+        assert rk["unassigned_stays"][0]["room_type_id"] == str(rt_suite)

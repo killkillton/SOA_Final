@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.mq import start_consumer, stop_consumer
-from app.routers import internal, stays
+from app.routers import internal, staff_ops, stays
 
 
 @asynccontextmanager
@@ -36,4 +36,5 @@ def health(db: Session = Depends(get_db)) -> dict[str, str]:
 
 
 app.include_router(stays.router)
+app.include_router(staff_ops.router)
 app.include_router(internal.router)

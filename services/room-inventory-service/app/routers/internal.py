@@ -10,6 +10,7 @@ from app.schemas import (
     HoldReleaseRequest,
     HoldResponse,
     HotelResponse,
+    InternalHotelPhysicalRoomResponse,
     InternalQuoteRequest,
     InternalQuoteResponse,
     PhysicalRoomResponse,
@@ -23,6 +24,7 @@ from app.services import (
     create_inventory_hold,
     expire_inventory_hold,
     internal_update_physical_room_status,
+    list_hotel_physical_rooms_internal,
     list_hotels_by_partner_internal,
     release_inventory_hold,
 )
@@ -45,6 +47,17 @@ def get_internal_hotels_by_partner(
 @router.get("/hotels/{hotel_id}", response_model=HotelResponse)
 def get_internal_hotel(hotel_id: uuid.UUID, db: Session = Depends(get_db)) -> Hotel:
     return _get_hotel_or_404(db, hotel_id)
+
+
+@router.get(
+    "/hotels/{hotel_id}/physical-rooms",
+    response_model=list[InternalHotelPhysicalRoomResponse],
+)
+def get_internal_hotel_physical_rooms(
+    hotel_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> list[InternalHotelPhysicalRoomResponse]:
+    return list_hotel_physical_rooms_internal(db, hotel_id)
 
 
 @router.post("/quote", response_model=InternalQuoteResponse)

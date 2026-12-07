@@ -54,7 +54,7 @@ def verify_id_token(token: str) -> TokenIdentity:
         )
 
     try:
-        decoded = firebase_auth.verify_id_token(token)
+        decoded = firebase_auth.verify_id_token(token, clock_skew_seconds=10)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Firebase ID token") from exc
 

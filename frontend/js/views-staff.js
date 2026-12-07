@@ -43,7 +43,7 @@
     return { roomTypes, physicalRooms, ratePlansByRt };
   }
 
-  async function openWalkInModal(hotelId, onDone) {
+  async function openWalkInModal(hotelId, onDone, defaults = {}) {
     const { roomTypes, ratePlansByRt } = await loadHotelRoomCatalog(hotelId);
     if (!roomTypes.length) {
       showToast("This property has no room types configured yet.", "error");
@@ -55,6 +55,9 @@
       {},
       roomTypes.map((rt) => el("option", { value: rt.room_type_id, text: `${rt.name} (${formatVnd(rt.base_price)}/night)` }))
     );
+    if (defaults.roomTypeId && roomTypes.some((rt) => rt.room_type_id === defaults.roomTypeId)) {
+      rtSelect.value = defaults.roomTypeId;
+    }
     const rpSelect = el("select");
 
     function populateRates() {
@@ -69,8 +72,15 @@
     rtSelect.addEventListener("change", populateRates);
     populateRates();
 
-    const ciIn = el("input", { type: "date", value: isoDateOffset(0) });
-    const coIn = el("input", { type: "date", value: isoDateOffset(1) });
+    const defaultCi = defaults.checkInDate || isoDateOffset(0);
+    let defaultCo = defaults.checkOutDate || isoDateOffset(1);
+    if (!defaults.checkOutDate && defaults.checkInDate) {
+      const d = new Date(`${defaults.checkInDate}T00:00:00`);
+      d.setDate(d.getDate() + 1);
+      defaultCo = d.toISOString().slice(0, 10);
+    }
+    const ciIn = el("input", { type: "date", value: defaultCi });
+    const coIn = el("input", { type: "date", value: defaultCo });
     const nameIn = el("input", { type: "text", placeholder: "Walk-in guest name" });
     const phoneIn = el("input", { type: "text", placeholder: "0911222333" });
     const paidIn = el("input", { type: "number", min: 0, value: 0 });
@@ -755,5 +765,7 @@
 
   window.StayStaffViews = {
     renderFrontDeskView,
+    openStayDrawer,
+    openWalkInModal,
   };
 })();

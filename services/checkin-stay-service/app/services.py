@@ -1,6 +1,7 @@
+import re
 import secrets
 import uuid
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -13,6 +14,8 @@ from app.clients import (
     create_extra_charge_payment,
     get_booking,
     get_hotel_internal,
+    list_hotel_bookings_internal,
+    list_hotel_physical_rooms_internal,
     list_partner_hotels_internal,
     mark_booking_checked_in,
     update_physical_room_status,
@@ -30,13 +33,23 @@ from app.models import (
     StayStatus,
 )
 from app.schemas import (
+    ActiveStaySummary,
     CheckOutRequest,
     CheckoutPreviewResponse,
+    FloorGroup,
+    FloorMapResponse,
+    FloorMapRoom,
     FolioItemCreateRequest,
+    RoomRackBlock,
+    RoomRackResponse,
+    RoomRackRoomRow,
+    RoomRackTypeGroup,
     SettleDepositRequest,
+    StaffOpsSummary,
     StayCheckInRequest,
     StayMoveRoomRequest,
     StayResponse,
+    UnassignedStayItem,
 )
 from app.security import AuthUser
 
@@ -741,3 +754,314 @@ def invalidate_stays_for_booking(
     for s in stays:
         db.refresh(s)
     return [_build_stay_response(db, s) for s in stays]
+
+
+INACTIVE_RACK_BOOKING_STATUSES = {"CANCELLED", "EXPIRED", "NO_SHOW", "OVERPAID_CONFLICT"}
+
+
+def _natural_room_sort_key(room_number: str) -> tuple:
+    parts = re.split(r"(\d+)", str(room_number or ""))
+    return tuple((0, int(p)) if p.isdigit() else (1, p.lower()) for p in parts)
+
+
+def _resolve_staff_hotel_id(actor: AuthUser, requested_hotel_id: uuid.UUID | None = None) -> uuid.UUID:
+    # BR-15: HOTEL_STAFF must always use hotel_id from their server-verified JWT.
+    if actor.role == "HOTEL_STAFF":
+        if actor.hotel_id is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff account has no assigned hotel")
+        return actor.hotel_id
+
+    if actor.role == "HOTEL_PARTNER":
+        owned_ids: list[uuid.UUID] = []
+        if actor.hotel_id is not None:
+            owned_ids.append(actor.hotel_id)
+        for hotel in list_partner_hotels_internal(actor.user_id):
+            try:
+                hid = uuid.UUID(str(hotel["hotel_id"]))
+                if hid not in owned_ids:
+                    owned_ids.append(hid)
+            except (KeyError, ValueError):
+                continue
+        if not owned_ids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No hotels owned by partner")
+        if requested_hotel_id is not None:
+            if requested_hotel_id not in owned_ids:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this hotel")
+            return requested_hotel_id
+        return owned_ids[0]
+
+    if actor.role == "ADMIN":
+        target = requested_hotel_id or actor.hotel_id
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="hotel_id is required for Admin")
+        return target
+
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+
+def _parse_iso_date(value: str | date | None) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value)[:10])
+
+
+def _primary_guest_names_by_stay(db: Session, stay_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    if not stay_ids:
+        return {}
+    guests = list(
+        db.scalars(
+            select(StayGuest)
+            .where(StayGuest.stay_id.in_(stay_ids))
+            .order_by(StayGuest.is_primary_guest.desc(), StayGuest.created_at.asc())
+        )
+    )
+    result: dict[uuid.UUID, str] = {}
+    for g in guests:
+        result.setdefault(g.stay_id, g.full_name)
+    return result
+
+
+def _compute_staff_ops_summary(
+    today_vn: date,
+    rooms: list[dict],
+    stays: list[Stay],
+    bookings_by_id: dict[str, dict],
+) -> StaffOpsSummary:
+    total_rooms = len(rooms)
+    available_rooms = sum(1 for r in rooms if r.get("status") == "AVAILABLE")
+    occupied_rooms = sum(1 for r in rooms if r.get("status") == "OCCUPIED")
+    cleaning_rooms = sum(1 for r in rooms if r.get("status") == "CLEANING")
+    maintenance_rooms = sum(1 for r in rooms if r.get("status") == "MAINTENANCE")
+    occupancy_pct = round((occupied_rooms / total_rooms) * 100.0, 1) if total_rooms > 0 else 0.0
+
+    arrivals_today = 0
+    departures_today = 0
+    in_house_count = 0
+    for s in stays:
+        if s.status == StayStatus.CHECKED_IN:
+            in_house_count += 1
+        bk = bookings_by_id.get(str(s.booking_id))
+        if not bk or bk.get("status") in INACTIVE_RACK_BOOKING_STATUSES:
+            continue
+        ci = _parse_iso_date(bk.get("check_in_date"))
+        co = _parse_iso_date(bk.get("check_out_date"))
+        if ci == today_vn and s.status in (StayStatus.WAITING, StayStatus.CHECKED_IN):
+            arrivals_today += 1
+        if co == today_vn and s.status in (StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT):
+            departures_today += 1
+
+    return StaffOpsSummary(
+        today=today_vn,
+        arrivals_today=arrivals_today,
+        departures_today=departures_today,
+        in_house_count=in_house_count,
+        total_rooms=total_rooms,
+        available_rooms=available_rooms,
+        occupied_rooms=occupied_rooms,
+        cleaning_rooms=cleaning_rooms,
+        maintenance_rooms=maintenance_rooms,
+        occupancy_pct=occupancy_pct,
+    )
+
+
+def get_staff_floor_map(
+    db: Session,
+    actor: AuthUser,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> FloorMapResponse:
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    today_vn = datetime.now(VN_TZ).date()
+    rooms = list_hotel_physical_rooms_internal(hotel_id)
+    bookings = list_hotel_bookings_internal(hotel_id)
+    bookings_by_id = {str(b["booking_id"]): b for b in bookings}
+
+    stays = list(db.scalars(select(Stay).where(Stay.hotel_id == hotel_id).order_by(Stay.created_at.desc())))
+    guest_names = _primary_guest_names_by_stay(db, [s.stay_id for s in stays if s.status == StayStatus.CHECKED_IN])
+    summary = _compute_staff_ops_summary(today_vn, rooms, stays, bookings_by_id)
+
+    active_by_room: dict[str, ActiveStaySummary] = {}
+    for s in stays:
+        if s.status != StayStatus.CHECKED_IN or s.current_physical_room_id is None:
+            continue
+        bk = bookings_by_id.get(str(s.booking_id))
+        if not bk:
+            continue
+        ci = _parse_iso_date(bk.get("check_in_date")) or today_vn
+        co = _parse_iso_date(bk.get("check_out_date")) or today_vn
+        active_by_room.setdefault(
+            str(s.current_physical_room_id),
+            ActiveStaySummary(
+                stay_id=s.stay_id,
+                booking_id=s.booking_id,
+                booking_code=bk.get("booking_code", str(s.booking_id)[:8]),
+                guest_name=guest_names.get(s.stay_id) or bk.get("primary_guest_name") or "Guest",
+                guest_phone=bk.get("primary_guest_phone"),
+                check_in_date=ci,
+                check_out_date=co,
+                stay_status=s.status,
+                booking_status=bk.get("status"),
+                folio_balance_due=s.folio_balance_due,
+                deposit_status=s.deposit_status,
+                incidental_deposit_amount=s.incidental_deposit_amount,
+                voucher_qr_code=s.voucher_qr_code,
+            ),
+        )
+
+    grouped: dict[int | None, list[FloorMapRoom]] = {}
+    for r in rooms:
+        floor_val = r.get("floor")
+        grouped.setdefault(floor_val, []).append(
+            FloorMapRoom(
+                physical_room_id=uuid.UUID(str(r["physical_room_id"])),
+                room_type_id=uuid.UUID(str(r["room_type_id"])),
+                room_type_name=r.get("room_type_name", ""),
+                room_number=r.get("room_number", ""),
+                floor=floor_val,
+                is_near_elevator=bool(r.get("is_near_elevator")),
+                status=r.get("status", "AVAILABLE"),
+                active_stay=active_by_room.get(str(r["physical_room_id"])),
+            )
+        )
+
+    sorted_floors = sorted(grouped.keys(), key=lambda f: (f is None, f if f is not None else 0))
+    floor_groups = []
+    for fl in sorted_floors:
+        fl_rooms = sorted(grouped[fl], key=lambda rm: _natural_room_sort_key(rm.room_number))
+        floor_groups.append(
+            FloorGroup(
+                floor=fl,
+                label=f"Floor {fl}" if fl is not None else "Unassigned",
+                rooms=fl_rooms,
+            )
+        )
+
+    return FloorMapResponse(hotel_id=hotel_id, summary=summary, floors=floor_groups)
+
+
+def get_staff_room_rack(
+    db: Session,
+    actor: AuthUser,
+    start_date: date | None = None,
+    days: int = 14,
+    requested_hotel_id: uuid.UUID | None = None,
+) -> RoomRackResponse:
+    hotel_id = _resolve_staff_hotel_id(actor, requested_hotel_id)
+    today_vn = datetime.now(VN_TZ).date()
+    eff_start = start_date or today_vn
+    eff_days = max(1, min(days, 31))
+    eff_end = eff_start + timedelta(days=eff_days)
+    dates = [eff_start + timedelta(days=i) for i in range(eff_days)]
+
+    query_start = min(eff_start, today_vn)
+    query_end = max(eff_end, today_vn + timedelta(days=1))
+
+    rooms = list_hotel_physical_rooms_internal(hotel_id)
+    bookings = list_hotel_bookings_internal(hotel_id, start_date=query_start, end_date=query_end)
+    bookings_by_id = {str(b["booking_id"]): b for b in bookings}
+
+    stays = list(db.scalars(select(Stay).where(Stay.hotel_id == hotel_id).order_by(Stay.created_at.asc())))
+    guest_names = _primary_guest_names_by_stay(db, [s.stay_id for s in stays])
+    summary = _compute_staff_ops_summary(today_vn, rooms, stays, bookings_by_id)
+
+    rooms_by_id = {str(r["physical_room_id"]): r for r in rooms}
+    blocks_by_room: dict[str, list[RoomRackBlock]] = {}
+    unassigned_stays: list[UnassignedStayItem] = []
+
+    for s in stays:
+        bk = bookings_by_id.get(str(s.booking_id))
+        if not bk or bk.get("status") in INACTIVE_RACK_BOOKING_STATUSES:
+            continue
+        ci = _parse_iso_date(bk.get("check_in_date"))
+        co = _parse_iso_date(bk.get("check_out_date"))
+        if ci is None or co is None or not (ci < eff_end and co > eff_start):
+            continue
+
+        guest_name = guest_names.get(s.stay_id) or bk.get("primary_guest_name") or "Guest"
+        if s.current_physical_room_id is not None and str(s.current_physical_room_id) in rooms_by_id:
+            rm = rooms_by_id[str(s.current_physical_room_id)]
+            blocks_by_room.setdefault(str(s.current_physical_room_id), []).append(
+                RoomRackBlock(
+                    stay_id=s.stay_id,
+                    booking_id=s.booking_id,
+                    booking_code=bk.get("booking_code", str(s.booking_id)[:8]),
+                    physical_room_id=s.current_physical_room_id,
+                    room_type_id=uuid.UUID(str(rm["room_type_id"])),
+                    guest_name=guest_name,
+                    guest_phone=bk.get("primary_guest_phone"),
+                    check_in_date=ci,
+                    check_out_date=co,
+                    stay_status=s.status,
+                    booking_status=bk.get("status"),
+                    folio_balance_due=s.folio_balance_due,
+                    deposit_status=s.deposit_status,
+                    incidental_deposit_amount=s.incidental_deposit_amount,
+                    voucher_qr_code=s.voucher_qr_code,
+                )
+            )
+        elif s.status == StayStatus.WAITING and s.is_qr_valid:
+            matched_rt_id: uuid.UUID | None = None
+            for item in bk.get("items") or []:
+                if str(item.get("item_id")) == str(s.booking_item_id):
+                    matched_rt_id = uuid.UUID(str(item["room_type_id"]))
+                    break
+            unassigned_stays.append(
+                UnassignedStayItem(
+                    stay_id=s.stay_id,
+                    booking_id=s.booking_id,
+                    booking_code=bk.get("booking_code", str(s.booking_id)[:8]),
+                    room_type_id=matched_rt_id,
+                    guest_name=guest_name,
+                    guest_phone=bk.get("primary_guest_phone"),
+                    check_in_date=ci,
+                    check_out_date=co,
+                    booking_status=bk.get("status"),
+                    voucher_qr_code=s.voucher_qr_code,
+                )
+            )
+
+    grouped_types: dict[str, dict] = {}
+    for r in rooms:
+        rt_id_str = str(r["room_type_id"])
+        group = grouped_types.setdefault(
+            rt_id_str,
+            {
+                "room_type_id": uuid.UUID(rt_id_str),
+                "room_type_name": r.get("room_type_name", ""),
+                "base_price": int(r.get("base_price") or 0),
+                "rooms": [],
+            },
+        )
+        pr_blocks = sorted(
+            blocks_by_room.get(str(r["physical_room_id"]), []),
+            key=lambda blk: (blk.check_in_date, blk.check_out_date),
+        )
+        group["rooms"].append(
+            RoomRackRoomRow(
+                physical_room_id=uuid.UUID(str(r["physical_room_id"])),
+                room_type_id=uuid.UUID(rt_id_str),
+                room_type_name=r.get("room_type_name", ""),
+                room_number=r.get("room_number", ""),
+                floor=r.get("floor"),
+                is_near_elevator=bool(r.get("is_near_elevator")),
+                status=r.get("status", "AVAILABLE"),
+                blocks=pr_blocks,
+            )
+        )
+
+    type_groups = []
+    for grp in sorted(grouped_types.values(), key=lambda g: g["room_type_name"].lower()):
+        grp["rooms"].sort(key=lambda rm: _natural_room_sort_key(rm.room_number))
+        type_groups.append(RoomRackTypeGroup(**grp))
+
+    return RoomRackResponse(
+        hotel_id=hotel_id,
+        start_date=eff_start,
+        end_date=eff_end,
+        days=eff_days,
+        dates=dates,
+        summary=summary,
+        room_type_groups=type_groups,
+        unassigned_stays=unassigned_stays,
+    )

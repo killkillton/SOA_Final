@@ -335,3 +335,13 @@ def test_quote_snapshot_hotel_vat_8pct_and_partial_hold_release(load_service):
         # Night 1 stays reserved (2), Night 2 was released (0)
         assert cal[0]["reserved_count"] == 2
         assert cal[1]["reserved_count"] == 0
+
+        internal_rooms = svc.client.get(
+            f"/api/v1/internal/hotels/{seed['hotel_id']}/physical-rooms",
+            headers=INTERNAL_HEADERS,
+        )
+        assert internal_rooms.status_code == 200
+        rooms_data = internal_rooms.json()
+        assert len(rooms_data) == 1
+        assert rooms_data[0]["room_number"] == "101"
+        assert rooms_data[0]["room_type_name"] == "Deluxe Room"

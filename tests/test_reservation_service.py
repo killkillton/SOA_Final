@@ -394,3 +394,11 @@ def test_modify_price_diff_and_noshow_partial_release_and_auto_cutoff(load_servi
         assert partner_list.status_code == 200
         assert "NO_SHOW" in {b["status"] for b in partner_list.json()}
         assert svc.client.get(f"/api/v1/bookings/me?hotel_id={uuid.uuid4()}").status_code == 403
+
+        internal_hotel_bks = svc.client.get(
+            f"/api/v1/internal/bookings/by-hotel/{hotel_id}",
+            params={"start_date": checkin.isoformat(), "end_date": (checkin + timedelta(days=2)).isoformat()},
+            headers=INTERNAL_HEADERS,
+        )
+        assert internal_hotel_bks.status_code == 200
+        assert len(internal_hotel_bks.json()) >= 2

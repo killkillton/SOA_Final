@@ -36,6 +36,7 @@ from app.schemas import (
     HotelStatusUpdateRequest,
     HotelUpdateRequest,
     HoldCreateRequest,
+    InternalHotelPhysicalRoomResponse,
     InternalQuoteRequest,
     InternalQuoteResponse,
     PhysicalRoomCreateRequest,
@@ -895,3 +896,29 @@ def expire_inventory_hold(db: Session, hold_id: uuid.UUID) -> InventoryHold:
     if hold.status != InventoryHoldStatus.HELD:
         return hold
     return _release_hold_inventory(db, hold, InventoryHoldStatus.EXPIRED)
+
+
+def list_hotel_physical_rooms_internal(
+    db: Session,
+    hotel_id: uuid.UUID,
+) -> list[InternalHotelPhysicalRoomResponse]:
+    _get_hotel_or_404(db, hotel_id)
+    rows = db.execute(
+        select(PhysicalRoom, RoomType)
+        .join(RoomType, PhysicalRoom.room_type_id == RoomType.room_type_id)
+        .where(RoomType.hotel_id == hotel_id)
+        .order_by(PhysicalRoom.floor.asc().nulls_last(), PhysicalRoom.room_number.asc())
+    ).all()
+    return [
+        InternalHotelPhysicalRoomResponse(
+            physical_room_id=pr.physical_room_id,
+            room_type_id=rt.room_type_id,
+            room_type_name=rt.name,
+            base_price=rt.base_price,
+            room_number=pr.room_number,
+            floor=pr.floor,
+            is_near_elevator=pr.is_near_elevator,
+            status=pr.status,
+        )
+        for pr, rt in rows
+    ]
