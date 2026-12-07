@@ -345,3 +345,102 @@ def test_quote_snapshot_hotel_vat_8pct_and_partial_hold_release(load_service):
         assert len(rooms_data) == 1
         assert rooms_data[0]["room_number"] == "101"
         assert rooms_data[0]["room_type_name"] == "Deluxe Room"
+
+
+def test_hotel_services_crud_and_multi_tenant_isolation(load_service):
+    with load_service("services/room-inventory-service") as svc:
+        partner1 = uuid.uuid4()
+        partner2 = uuid.uuid4()
+        svc.set_actor(user_id=partner1, role="HOTEL_PARTNER")
+        h1 = svc.client.post(
+            "/api/v1/hotels",
+            json={"name": "Hotel One", "tax_code": "111", "city": "HCMC"},
+        ).json()
+        h1_id = uuid.UUID(h1["hotel_id"])
+
+        svc.set_actor(user_id=partner2, role="HOTEL_PARTNER")
+        h2 = svc.client.post(
+            "/api/v1/hotels",
+            json={"name": "Hotel Two", "tax_code": "222", "city": "Hanoi"},
+        ).json()
+        h2_id = uuid.UUID(h2["hotel_id"])
+
+        # Partner 1 creates DINING & TRANSPORT services for Hotel One.
+        svc.set_actor(user_id=partner1, role="HOTEL_PARTNER", hotel_id=h1_id)
+        brunch = svc.client.post(
+            "/api/v1/partner/services",
+            json={
+                "hotel_id": str(h1_id),
+                "category": "DINING",
+                "name": "Buffet Brunch",
+                "description": "Morning buffet",
+                "unit_price": 250_000,
+            },
+        )
+        assert brunch.status_code == 201
+        brunch_data = brunch.json()
+        assert brunch_data["unit_price"] == 250_000
+        assert brunch_data["is_active"] is True
+
+        pickup = svc.client.post(
+            "/api/v1/partner/services",
+            json={
+                "hotel_id": str(h1_id),
+                "category": "TRANSPORT",
+                "name": "Airport Pickup",
+                "unit_price": 450_000,
+                "is_active": False,
+            },
+        )
+        assert pickup.status_code == 201
+
+        # Partner 2 cannot list, create for, or patch Partner 1's hotel/service (403).
+        svc.set_actor(user_id=partner2, role="HOTEL_PARTNER", hotel_id=h2_id)
+        assert svc.client.get(f"/api/v1/partner/services?hotel_id={h1_id}").status_code == 403
+        assert (
+            svc.client.post(
+                "/api/v1/partner/services",
+                json={"hotel_id": str(h1_id), "category": "OTHER", "name": "Hijack", "unit_price": 1000},
+            ).status_code
+            == 403
+        )
+        assert (
+            svc.client.patch(
+                f"/api/v1/partner/services/{brunch_data['service_id']}",
+                json={"is_active": False},
+            ).status_code
+            == 403
+        )
+
+        # Unbound staff (hotel_id=None) is rejected with 403.
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=None)
+        assert svc.client.get("/api/v1/staff/services").status_code == 403
+
+        # Bound staff of Hotel One sees only active services for Hotel One (ignores spoofed ?hotel_id=h2_id).
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=h1_id)
+        staff_svcs = svc.client.get(f"/api/v1/staff/services?hotel_id={h2_id}")
+        assert staff_svcs.status_code == 200
+        assert len(staff_svcs.json()) == 1
+        assert staff_svcs.json()[0]["name"] == "Buffet Brunch"
+
+        # Internal lookup validates matching hotel_id.
+        ok_int = svc.client.get(
+            f"/api/v1/internal/hotels/{h1_id}/services/{brunch_data['service_id']}",
+            headers=INTERNAL_HEADERS,
+        )
+        assert ok_int.status_code == 200
+        bad_int = svc.client.get(
+            f"/api/v1/internal/hotels/{h2_id}/services/{brunch_data['service_id']}",
+            headers=INTERNAL_HEADERS,
+        )
+        assert bad_int.status_code == 404
+
+        # Partner 1 updates price and toggles active state.
+        svc.set_actor(user_id=partner1, role="HOTEL_PARTNER", hotel_id=h1_id)
+        upd = svc.client.patch(
+            f"/api/v1/partner/services/{brunch_data['service_id']}",
+            json={"unit_price": 300_000, "is_active": False},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["unit_price"] == 300_000
+        assert upd.json()["is_active"] is False

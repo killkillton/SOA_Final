@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     Time,
     UniqueConstraint,
     func,
@@ -48,6 +49,13 @@ class InventoryHoldStatus(str, enum.Enum):
     CONFIRMED = "CONFIRMED"
     RELEASED = "RELEASED"
     EXPIRED = "EXPIRED"
+
+
+class HotelServiceCategory(str, enum.Enum):
+    DINING = "DINING"
+    TRANSPORT = "TRANSPORT"
+    LAUNDRY = "LAUNDRY"
+    OTHER = "OTHER"
 
 
 class TimestampMixin:
@@ -195,3 +203,26 @@ class InventoryHold(TimestampMixin, Base):
         default=InventoryHoldStatus.HELD,
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class HotelService(TimestampMixin, Base):
+    __tablename__ = "hotel_services"
+    __table_args__ = (
+        CheckConstraint("unit_price >= 0", name="ck_hotel_services_unit_price_nonneg"),
+    )
+
+    service_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hotel_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("hotels.hotel_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    category: Mapped[HotelServiceCategory] = mapped_column(
+        Enum(HotelServiceCategory, name="hotel_service_category"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    unit_price: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

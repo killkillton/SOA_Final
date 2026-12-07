@@ -12,6 +12,7 @@ from app.config import settings
 from app.models import (
     CustomerSegment,
     Hotel,
+    HotelService,
     HotelStatus,
     InventoryHold,
     InventoryHoldStatus,
@@ -33,6 +34,8 @@ from app.schemas import (
     HotelCommissionUpdateRequest,
     HotelCreateRequest,
     HotelSearchResult,
+    HotelServiceCreateRequest,
+    HotelServiceUpdateRequest,
     HotelStatusUpdateRequest,
     HotelUpdateRequest,
     HoldCreateRequest,
@@ -922,3 +925,148 @@ def list_hotel_physical_rooms_internal(
         )
         for pr, rt in rows
     ]
+
+
+def _resolve_partner_hotel(db: Session, actor: AuthUser, requested_hotel_id: uuid.UUID | None) -> Hotel:
+    if requested_hotel_id is not None:
+        hotel = _get_hotel_or_404(db, requested_hotel_id)
+        ensure_hotel_owner_or_admin(hotel, actor)
+        return hotel
+    if actor.hotel_id is not None:
+        hotel = _get_hotel_or_404(db, actor.hotel_id)
+        ensure_hotel_owner_or_admin(hotel, actor)
+        return hotel
+    if actor.role == "HOTEL_PARTNER":
+        hotel = db.scalar(
+            select(Hotel)
+            .where(Hotel.partner_user_id == actor.user_id)
+            .order_by(Hotel.created_at.asc())
+        )
+        if hotel is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No hotel found for this partner")
+        return hotel
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="hotel_id is required for admin")
+
+
+def _resolve_staff_hotel_id(db: Session, actor: AuthUser, requested_hotel_id: uuid.UUID | None) -> uuid.UUID:
+    if actor.role == "HOTEL_STAFF":
+        if actor.hotel_id is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff account is not bound to a hotel")
+        return actor.hotel_id
+    if actor.role == "HOTEL_PARTNER":
+        return _resolve_partner_hotel(db, actor, requested_hotel_id).hotel_id
+    if actor.role == "ADMIN":
+        target = requested_hotel_id or actor.hotel_id
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="hotel_id is required for admin")
+        _get_hotel_or_404(db, target)
+        return target
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+
+def list_partner_services(
+    db: Session,
+    actor: AuthUser,
+    hotel_id: uuid.UUID | None = None,
+    include_inactive: bool = True,
+) -> list[HotelService]:
+    hotel = _resolve_partner_hotel(db, actor, hotel_id)
+    stmt = select(HotelService).where(HotelService.hotel_id == hotel.hotel_id)
+    if not include_inactive:
+        stmt = stmt.where(HotelService.is_active.is_(True))
+    return list(
+        db.scalars(
+            stmt.order_by(HotelService.category.asc(), HotelService.name.asc(), HotelService.created_at.asc())
+        )
+    )
+
+
+def create_partner_service(
+    db: Session,
+    actor: AuthUser,
+    payload: HotelServiceCreateRequest,
+) -> HotelService:
+    hotel = _resolve_partner_hotel(db, actor, payload.hotel_id)
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Service name cannot be empty")
+    desc = payload.description.strip() if payload.description else None
+    svc = HotelService(
+        hotel_id=hotel.hotel_id,
+        category=payload.category,
+        name=name,
+        description=desc or None,
+        unit_price=int(payload.unit_price),
+        is_active=payload.is_active,
+    )
+    db.add(svc)
+    db.commit()
+    db.refresh(svc)
+    return svc
+
+
+def update_partner_service(
+    db: Session,
+    service_id: uuid.UUID,
+    actor: AuthUser,
+    payload: HotelServiceUpdateRequest,
+) -> HotelService:
+    svc = db.scalar(select(HotelService).where(HotelService.service_id == service_id))
+    if svc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel service not found")
+    hotel = _get_hotel_or_404(db, svc.hotel_id)
+    ensure_hotel_owner_or_admin(hotel, actor)
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates:
+        trimmed = (updates["name"] or "").strip()
+        if not trimmed:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Service name cannot be empty")
+        updates["name"] = trimmed
+    if "description" in updates:
+        updates["description"] = updates["description"].strip() if updates["description"] else None
+    if "unit_price" in updates and updates["unit_price"] is not None:
+        updates["unit_price"] = int(updates["unit_price"])
+
+    for key, value in updates.items():
+        setattr(svc, key, value)
+
+    db.commit()
+    db.refresh(svc)
+    return svc
+
+
+def list_staff_services(
+    db: Session,
+    actor: AuthUser,
+    hotel_id: uuid.UUID | None = None,
+    active_only: bool = True,
+) -> list[HotelService]:
+    scoped_hotel_id = _resolve_staff_hotel_id(db, actor, hotel_id)
+    stmt = select(HotelService).where(HotelService.hotel_id == scoped_hotel_id)
+    if active_only:
+        stmt = stmt.where(HotelService.is_active.is_(True))
+    return list(
+        db.scalars(
+            stmt.order_by(HotelService.category.asc(), HotelService.name.asc(), HotelService.created_at.asc())
+        )
+    )
+
+
+def get_hotel_service_internal(
+    db: Session,
+    hotel_id: uuid.UUID,
+    service_id: uuid.UUID,
+) -> HotelService:
+    svc = db.scalar(
+        select(HotelService).where(
+            HotelService.service_id == service_id,
+            HotelService.hotel_id == hotel_id,
+        )
+    )
+    if svc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Hotel service not found for this hotel",
+        )
+    return svc

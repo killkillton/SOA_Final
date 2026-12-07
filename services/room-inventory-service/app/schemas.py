@@ -5,7 +5,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import CustomerSegment, HotelStatus, InventoryHoldStatus, PhysicalRoomStatus
+from app.models import (
+    CustomerSegment,
+    HotelServiceCategory,
+    HotelStatus,
+    InventoryHoldStatus,
+    PhysicalRoomStatus,
+)
 
 
 class HotelCreateRequest(BaseModel):
@@ -284,5 +290,36 @@ class HoldResponse(BaseModel):
     rooms_count: int
     status: InventoryHoldStatus
     expires_at: datetime
+    created_at: datetime
+    updated_at: datetime | None
+
+
+class HotelServiceCreateRequest(BaseModel):
+    hotel_id: uuid.UUID | None = None
+    category: HotelServiceCategory
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=1000)
+    unit_price: int = Field(ge=0)
+    is_active: bool = True
+
+
+class HotelServiceUpdateRequest(BaseModel):
+    category: HotelServiceCategory | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=1000)
+    unit_price: int | None = Field(default=None, ge=0)
+    is_active: bool | None = None
+
+
+class HotelServiceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    service_id: uuid.UUID
+    hotel_id: uuid.UUID
+    category: HotelServiceCategory
+    name: str
+    description: str | None
+    unit_price: int
+    is_active: bool
     created_at: datetime
     updated_at: datetime | None

@@ -640,6 +640,23 @@
     ["Add Companion Guest", "Thêm khách đi cùng"],
     ["No master guest profiles found for this property.", "Chưa có hồ sơ khách lưu trú nào cho khách sạn này."],
     ["Unified guest profiles showing Payer vs. Occupant responsibility across stays.", "Hồ sơ khách hợp nhất hiển thị rõ vai trò Người trả tiền và Khách lưu trú."],
+    ["Hotel Services", "Dịch vụ khách sạn"],
+    ["+ Add Service", "+ Thêm dịch vụ"],
+    ["Add Hotel Service", "Thêm dịch vụ khách sạn"],
+    ["Edit Hotel Service", "Chỉnh sửa dịch vụ khách sạn"],
+    ["Create Service", "Tạo dịch vụ"],
+    ["Save Service", "Lưu dịch vụ"],
+    ["Category", "Danh mục"],
+    ["Service Name", "Tên dịch vụ"],
+    ["Unit Price (VND)", "Đơn giá (VND)"],
+    ["Active (available at front desk)", "Đang kích hoạt (lễ tân có thể tính phí)"],
+    ["Charge Hotel Service", "Tính phí dịch vụ khách sạn"],
+    ["Hotel Service", "Dịch vụ khách sạn"],
+    ["Quantity", "Số lượng"],
+    ["Note", "Ghi chú"],
+    ["Add Service Charge", "Thêm phí dịch vụ"],
+    ["No active hotel services configured", "Chưa có dịch vụ khách sạn đang hoạt động"],
+    ["No hotel services configured yet. Add dining, transfer, or laundry options above.", "Chưa cấu hình dịch vụ nào. Hãy thêm dịch vụ ăn uống, đưa đón hoặc giặt ủi ở trên."],
   ];
 
   const enToVi = new Map(pairs);

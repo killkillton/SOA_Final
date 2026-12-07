@@ -154,3 +154,19 @@ def get_user_internal(user_id: uuid.UUID) -> dict | None:
     if resp.status_code != status.HTTP_200_OK:
         return None
     return resp.json()
+
+
+def get_hotel_service_internal(hotel_id: uuid.UUID, service_id: uuid.UUID) -> dict:
+    url = f"{settings.room_service_url.rstrip('/')}/api/v1/internal/hotels/{hotel_id}/services/{service_id}"
+    try:
+        resp = httpx.get(url, headers=_internal_headers(), timeout=5.0)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Room service unavailable") from exc
+    if resp.status_code == status.HTTP_404_NOT_FOUND:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Hotel service not found for this hotel",
+        )
+    if resp.status_code != status.HTTP_200_OK:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to fetch hotel service")
+    return resp.json()

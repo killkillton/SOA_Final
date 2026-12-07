@@ -16,6 +16,7 @@ from app.clients import (
     create_extra_charge_payment,
     get_booking,
     get_hotel_internal,
+    get_hotel_service_internal,
     get_user_internal,
     list_hotel_bookings_internal,
     list_hotel_physical_rooms_internal,
@@ -679,35 +680,71 @@ def add_folio_item(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Folio is only editable while CHECKED_IN")
 
     payment_id: uuid.UUID | None = None
-    if payload.item_type == FolioItemType.ADJUSTMENT:
-        if payload.amount >= 0:
+    item_type = payload.item_type
+
+    if payload.service_id is not None:
+        svc = get_hotel_service_internal(stay.hotel_id, payload.service_id)
+        if not svc.get("is_active", False):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Selected hotel service is inactive and cannot be charged",
+            )
+        unit_price = int(svc["unit_price"])
+        qty = int(payload.quantity)
+        signed_amount = unit_price * qty
+        if signed_amount <= 0:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="ADJUSTMENT entries must use a negative amount",
+                detail="Computed service charge amount must be positive",
             )
-        if not payload.description.strip():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="ADJUSTMENT entries require an audit reason",
-            )
-        signed_amount = payload.amount
-    elif payload.item_type in (FolioItemType.PAYMENT, FolioItemType.ONLINE_PAYMENT):
-        if payload.amount <= 0:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="PAYMENT amount must be positive")
-        signed_amount = -payload.amount
-        if payload.record_payment:
-            pay = create_extra_charge_payment(stay.booking_id, stay.hotel_id, payload.amount, payload.gateway)
-            payment_id = uuid.UUID(pay["payment_id"])
+        item_type = FolioItemType.EXTRA_CHARGE
+        base_desc = f"[{svc['category']}] {svc['name']} x{qty} ({unit_price:,} VND)"
+        extra_note = (payload.description or "").strip()
+        description = f"{base_desc} - {extra_note}" if extra_note else base_desc
+        description = description[:255]
     else:
-        if payload.amount <= 0:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Charge amount must be positive")
-        signed_amount = payload.amount
+        raw_desc = (payload.description or "").strip()
+        if payload.amount is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="amount is required for manual folio items",
+            )
+        if not raw_desc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="description is required for manual folio items",
+            )
+        description = raw_desc
+        if item_type == FolioItemType.ADJUSTMENT:
+            if payload.amount >= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="ADJUSTMENT entries must use a negative amount",
+                )
+            signed_amount = int(payload.amount)
+        elif item_type in (FolioItemType.PAYMENT, FolioItemType.ONLINE_PAYMENT):
+            if payload.amount <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="PAYMENT amount must be positive",
+                )
+            signed_amount = -int(payload.amount)
+            if payload.record_payment:
+                pay = create_extra_charge_payment(stay.booking_id, stay.hotel_id, int(payload.amount), payload.gateway)
+                payment_id = uuid.UUID(pay["payment_id"])
+        else:
+            if payload.amount <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Charge amount must be positive",
+                )
+            signed_amount = int(payload.amount)
 
     db.add(
         FolioItem(
             stay_id=stay.stay_id,
-            item_type=payload.item_type,
-            description=payload.description,
+            item_type=item_type,
+            description=description,
             amount=signed_amount,
             payment_id=payment_id,
             created_by_staff_id=actor.user_id,

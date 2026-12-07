@@ -355,6 +355,108 @@
     );
   }
 
+  function openHotelServiceModal(hotelId, existingService, onDone) {
+    const isEdit = Boolean(existingService);
+    const catSel = el(
+      "select",
+      {},
+      el("option", { value: "DINING", text: "Dining / F&B (Ăn uống)" }),
+      el("option", { value: "TRANSPORT", text: "Transport / Pickup (Đưa đón)" }),
+      el("option", { value: "LAUNDRY", text: "Laundry (Giặt ủi)" }),
+      el("option", { value: "OTHER", text: "Other Service (Khác)" })
+    );
+    if (existingService?.category) catSel.value = existingService.category;
+
+    const nameIn = el("input", {
+      type: "text",
+      placeholder: "e.g. Buffet Brunch / Airport Pickup",
+      value: existingService?.name || "",
+    });
+    const priceIn = el("input", {
+      type: "number",
+      min: 0,
+      step: 10000,
+      value: existingService ? existingService.unit_price : 250000,
+    });
+    const descIn = el("input", {
+      type: "text",
+      placeholder: "Optional details (e.g. per guest / one-way sedan)",
+      value: existingService?.description || "",
+    });
+    const activeCheck = el("input", {
+      type: "checkbox",
+      checked: existingService ? Boolean(existingService.is_active) : true,
+    });
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      text: isEdit ? "Save Service" : "Create Service",
+    });
+
+    saveBtn.onclick = async () => {
+      const trimmedName = nameIn.value.trim();
+      const unitPrice = Math.trunc(Number(priceIn.value));
+      if (!trimmedName || Number.isNaN(unitPrice) || unitPrice < 0) {
+        showToast("Please enter a valid service name and non-negative VND price.", "error");
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        if (isEdit) {
+          await apiRequest("PATCH", `/api/v1/partner/services/${existingService.service_id}`, {
+            body: {
+              category: catSel.value,
+              name: trimmedName,
+              description: descIn.value.trim() || null,
+              unit_price: unitPrice,
+              is_active: activeCheck.checked,
+            },
+          });
+          showToast("Hotel service updated.", "success");
+        } else {
+          await apiRequest("POST", "/api/v1/partner/services", {
+            body: {
+              hotel_id: hotelId,
+              category: catSel.value,
+              name: trimmedName,
+              description: descIn.value.trim() || null,
+              unit_price: unitPrice,
+              is_active: activeCheck.checked,
+            },
+          });
+          showToast("Hotel service created.", "success");
+        }
+        closeModal();
+        onDone();
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+
+    openModal(
+      isEdit ? "Edit Hotel Service" : "Add Hotel Service",
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { text: "Category" }), catSel),
+          el("div", { className: "field" }, el("label", { text: "Service Name" }), nameIn),
+          el("div", { className: "field" }, el("label", { text: "Unit Price (VND)" }), priceIn),
+          el("div", { className: "field" }, el("label", { text: "Description" }), descIn)
+        ),
+        el("label", { className: "check-label", style: "margin-top:12px" }, activeCheck, "Active (available at front desk)"),
+        el(
+          "div",
+          { className: "modal-actions" },
+          el("button", { type: "button", className: "btn btn-secondary", text: "Cancel", onClick: closeModal }),
+          saveBtn
+        )
+      )
+    );
+  }
+
   function openAddStaffModal(hotelId, onDone) {
     const emailIn = el("input", { type: "email", placeholder: "frontdesk@hotel.vn" });
     const nameIn = el("input", { type: "text", placeholder: "Staff full name" });
@@ -529,6 +631,7 @@
       ["rooms", "Rooms & Units"],
       ["rates", "Rate Plans"],
       ["calendar", "Calendar & Allotment"],
+      ["services", "Hotel Services"],
       ["bookings", "Bookings"],
       ["staff", "Front-Desk Staff"],
     ];
@@ -759,6 +862,115 @@
                   )
                 )
               : el("div", { className: "empty-state", text: "No calendar days initialized in the next 14 days. Click Update Date Range." })
+          )
+        );
+      } else if (partnerTab === "services") {
+        const services = await apiRequest(
+          "GET",
+          `/api/v1/partner/services?hotel_id=${hotel.hotel_id}&include_inactive=true`,
+          { silentError: true }
+        ).catch(() => []);
+
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el(
+                "div",
+                {},
+                el("h2", { className: "card-title", text: `Hotel Add-on Services (${services.length})` }),
+                el("p", {
+                  className: "muted",
+                  text: "Configure dining, airport transfer, laundry, and add-on charges staff can bill to guest folios.",
+                })
+              ),
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "+ Add Service",
+                onClick: () => openHotelServiceModal(hotel.hotel_id, null, renderSubTab),
+              })
+            ),
+            services.length
+              ? el(
+                  "div",
+                  { className: "table-wrap" },
+                  el(
+                    "table",
+                    {},
+                    el(
+                      "thead",
+                      {},
+                      el(
+                        "tr",
+                        {},
+                        el("th", { text: "Category" }),
+                        el("th", { text: "Service" }),
+                        el("th", { text: "Unit Price (VND)" }),
+                        el("th", { text: "Status" }),
+                        el("th", { text: "Actions" })
+                      )
+                    ),
+                    el(
+                      "tbody",
+                      {},
+                      services.map((svc) =>
+                        el(
+                          "tr",
+                          {},
+                          el("td", {}, badge(svc.category, "info")),
+                          el(
+                            "td",
+                            {},
+                            el("strong", { text: svc.name }),
+                            svc.description ? el("div", { className: "muted", text: svc.description }) : null
+                          ),
+                          el("td", { text: formatVnd(svc.unit_price) }),
+                          el("td", {}, svc.is_active ? badge("Active", "success") : badge("Inactive", "danger")),
+                          el(
+                            "td",
+                            {},
+                            el(
+                              "div",
+                              { className: "row-gap-sm" },
+                              el("button", {
+                                type: "button",
+                                className: "btn btn-secondary btn-sm",
+                                text: "Edit",
+                                onClick: () => openHotelServiceModal(hotel.hotel_id, svc, renderSubTab),
+                              }),
+                              el("button", {
+                                type: "button",
+                                className: "btn btn-secondary btn-sm",
+                                text: svc.is_active ? "Disable" : "Enable",
+                                onClick: async (e) => {
+                                  const btn = e.currentTarget;
+                                  btn.disabled = true;
+                                  try {
+                                    await apiRequest("PATCH", `/api/v1/partner/services/${svc.service_id}`, {
+                                      body: { is_active: !svc.is_active },
+                                    });
+                                    showToast(`Service ${svc.is_active ? "disabled" : "enabled"}.`, "success");
+                                    await renderSubTab();
+                                  } finally {
+                                    btn.disabled = false;
+                                  }
+                                },
+                              })
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              : el("div", {
+                  className: "empty-state",
+                  text: "No hotel services configured yet. Add dining, transfer, or laundry options above.",
+                })
           )
         );
       } else if (partnerTab === "bookings") {

@@ -912,3 +912,123 @@ def test_master_guest_profiles_dedup_payer_occupant_swap_and_companion_guest(loa
             },
         )
         assert after_co.status_code == 409
+
+
+def test_charge_configured_hotel_service_to_stay_folio(load_service, monkeypatch):
+    from fastapi import HTTPException, status as http_status
+
+    with load_service("services/checkin-stay-service") as svc:
+        hotel_id = uuid.uuid4()
+        booking_id = uuid.uuid4()
+        booking_item_id = uuid.uuid4()
+        room_id = uuid.uuid4()
+
+        stay = svc.client.post(
+            "/api/v1/internal/stays",
+            headers=INTERNAL_HEADERS,
+            json={"booking_id": str(booking_id), "booking_item_id": str(booking_item_id), "hotel_id": str(hotel_id)},
+        ).json()
+
+        booking_payload = {
+            "booking_id": str(booking_id),
+            "booking_code": "BK-SVC01",
+            "hotel_id": str(hotel_id),
+            "source": "OTA",
+            "status": "CONFIRMED",
+            "total_amount": 1_000_000,
+            "paid_amount": 1_000_000,
+            "items": [
+                {
+                    "item_id": str(booking_item_id),
+                    "unit_price_snapshot": 1_000_000,
+                    "subtotal": 1_000_000,
+                    "policy_snapshot_json": {"check_out_time": "12:00"},
+                }
+            ],
+        }
+        monkeypatch.setattr(svc.services, "get_booking", lambda _bid: booking_payload)
+        monkeypatch.setattr(svc.services, "update_physical_room_status", lambda *a, **kw: None)
+        monkeypatch.setattr(svc.services, "mark_booking_checked_in", lambda _bid: None)
+
+        svc.set_actor(role="HOTEL_STAFF", hotel_id=hotel_id)
+        ci = svc.client.post(
+            f"/api/v1/stays/{stay['stay_id']}/check-in",
+            json={
+                "physical_room_id": str(room_id),
+                "incidental_deposit_amount": 0,
+                "guests": [
+                    {
+                        "full_name": "Guest One",
+                        "id_document_type": "CCCD",
+                        "id_document_number": "079203007777",
+                        "nationality": "Vietnam",
+                        "is_primary_guest": True,
+                    }
+                ],
+            },
+        )
+        assert ci.status_code == 200
+
+        service_active_id = uuid.uuid4()
+        service_inactive_id = uuid.uuid4()
+        service_other_id = uuid.uuid4()
+
+        def fake_get_svc(hid, sid):
+            assert hid == hotel_id
+            if sid == service_active_id:
+                return {
+                    "service_id": str(service_active_id),
+                    "hotel_id": str(hotel_id),
+                    "category": "DINING",
+                    "name": "Buffet Brunch",
+                    "unit_price": 250_000,
+                    "is_active": True,
+                }
+            if sid == service_inactive_id:
+                return {
+                    "service_id": str(service_inactive_id),
+                    "hotel_id": str(hotel_id),
+                    "category": "TRANSPORT",
+                    "name": "Airport Van",
+                    "unit_price": 400_000,
+                    "is_active": False,
+                }
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail="Hotel service not found for this hotel",
+            )
+
+        monkeypatch.setattr(svc.services, "get_hotel_service_internal", fake_get_svc)
+
+        # Charge active service x2 -> 500,000 VND snapshot appended alongside initial check-in entries.
+        res = svc.client.post(
+            f"/api/v1/stays/{stay['stay_id']}/folio-items",
+            json={"service_id": str(service_active_id), "quantity": 2, "description": "Table 3"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["folio_balance_due"] == 500_000
+        assert len(body["folio_items"]) == 3
+        added_item = body["folio_items"][-1]
+        assert added_item["item_type"] == "EXTRA_CHARGE"
+        assert added_item["amount"] == 500_000
+        assert added_item["description"] == "[DINING] Buffet Brunch x2 (250,000 VND) - Table 3"
+
+        # Reject inactive service cleanly with 409.
+        res_inactive = svc.client.post(
+            f"/api/v1/stays/{stay['stay_id']}/folio-items",
+            json={"service_id": str(service_inactive_id), "quantity": 1},
+        )
+        assert res_inactive.status_code == 409
+
+        # Reject cross-hotel / nonexistent service cleanly with 404.
+        res_other = svc.client.post(
+            f"/api/v1/stays/{stay['stay_id']}/folio-items",
+            json={"service_id": str(service_other_id), "quantity": 1},
+        )
+        assert res_other.status_code == 404
+
+        # Existing folio items remain intact (BR-11).
+        items = svc.client.get(f"/api/v1/stays/{stay['stay_id']}/folio-items").json()
+        assert len(items) == 3
+        assert items[-1]["amount"] == 500_000

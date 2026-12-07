@@ -45,9 +45,11 @@ class StayMoveRoomRequest(BaseModel):
 
 
 class FolioItemCreateRequest(BaseModel):
-    item_type: FolioItemType
-    description: str = Field(min_length=1, max_length=255)
-    amount: int
+    item_type: FolioItemType = FolioItemType.EXTRA_CHARGE
+    description: str | None = Field(default=None, max_length=255)
+    amount: int | None = None
+    service_id: uuid.UUID | None = None
+    quantity: int = Field(default=1, ge=1, le=100)
     record_payment: bool = False
     gateway: str = Field(default="CASH")
 

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.redis_client import redis_client
-from app.routers import hotels, internal, rooms, search
+from app.routers import hotel_services, hotels, internal, rooms, search
 
 app = FastAPI(title="Room, Inventory & Pricing Service", version="0.1.0")
 
@@ -37,6 +37,7 @@ def health(db: Session = Depends(get_db)) -> dict[str, str]:
 
 
 app.include_router(hotels.router)
+app.include_router(hotel_services.router)
 app.include_router(rooms.router)
 app.include_router(search.router)
 app.include_router(internal.router)

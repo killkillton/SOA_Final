@@ -4,12 +4,13 @@ from fastapi import APIRouter, Body, Depends, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Hotel, InventoryHold, PhysicalRoom
+from app.models import Hotel, HotelService, InventoryHold, PhysicalRoom
 from app.schemas import (
     HoldCreateRequest,
     HoldReleaseRequest,
     HoldResponse,
     HotelResponse,
+    HotelServiceResponse,
     InternalHotelPhysicalRoomResponse,
     InternalQuoteRequest,
     InternalQuoteResponse,
@@ -23,6 +24,7 @@ from app.services import (
     confirm_inventory_hold,
     create_inventory_hold,
     expire_inventory_hold,
+    get_hotel_service_internal,
     internal_update_physical_room_status,
     list_hotel_physical_rooms_internal,
     list_hotels_by_partner_internal,
@@ -58,6 +60,18 @@ def get_internal_hotel_physical_rooms(
     db: Session = Depends(get_db),
 ) -> list[InternalHotelPhysicalRoomResponse]:
     return list_hotel_physical_rooms_internal(db, hotel_id)
+
+
+@router.get(
+    "/hotels/{hotel_id}/services/{service_id}",
+    response_model=HotelServiceResponse,
+)
+def get_internal_hotel_service(
+    hotel_id: uuid.UUID,
+    service_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> HotelService:
+    return get_hotel_service_internal(db, hotel_id, service_id)
 
 
 @router.post("/quote", response_model=InternalQuoteResponse)

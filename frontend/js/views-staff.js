@@ -506,6 +506,64 @@
           )
         );
 
+        const hotelServices = await apiRequest(
+          "GET",
+          `/api/v1/staff/services?hotel_id=${stay.hotel_id}&active_only=true`,
+          { silentError: true }
+        ).catch(() => []);
+
+        const svcSelect = el(
+          "select",
+          {},
+          hotelServices.length
+            ? hotelServices.map((s) =>
+                el("option", { value: s.service_id, text: `[${s.category}] ${s.name} - ${formatVnd(s.unit_price)}` })
+              )
+            : el("option", { value: "", text: "No active hotel services configured" })
+        );
+        const svcQtyIn = el("input", { type: "number", min: 1, max: 100, value: 1 });
+        const svcNoteIn = el("input", { type: "text", placeholder: "Optional note (e.g. Table 4 / Flight)" });
+        const svcSubtotalEl = el("span", { className: "muted" });
+
+        function updateSvcSubtotal() {
+          const picked = hotelServices.find((s) => s.service_id === svcSelect.value);
+          const qty = Math.max(1, Math.trunc(Number(svcQtyIn.value || 1)));
+          svcSubtotalEl.textContent = picked
+            ? `Subtotal: ${formatVnd(Number(picked.unit_price) * qty)}`
+            : "No service selected";
+        }
+        svcSelect.addEventListener("change", updateSvcSubtotal);
+        svcQtyIn.addEventListener("input", updateSvcSubtotal);
+        updateSvcSubtotal();
+
+        const addSvcBtn = el("button", {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          text: "Add Service Charge",
+          disabled: !hotelServices.length,
+        });
+        addSvcBtn.onclick = async () => {
+          if (!svcSelect.value) return;
+          const qty = Math.max(1, Math.min(100, Math.trunc(Number(svcQtyIn.value || 1))));
+          addSvcBtn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/v1/stays/${stay.stay_id}/folio-items`, {
+              body: {
+                service_id: svcSelect.value,
+                quantity: qty,
+                description: svcNoteIn.value.trim() || null,
+              },
+            });
+            showToast("Hotel service added to folio.", "success");
+            await refreshDrawer();
+            onChanged();
+          } catch (_) {
+            await refreshDrawer().catch(() => {});
+          } finally {
+            addSvcBtn.disabled = !hotelServices.length;
+          }
+        };
+
         const itemTypeSel = el(
           "select",
           {},
@@ -537,6 +595,7 @@
             });
             showToast("Folio updated.", "success");
             await refreshDrawer();
+            onChanged();
           } finally {
             addFolioBtn.disabled = false;
           }
@@ -559,6 +618,19 @@
                   )
                 )
               : el("p", { className: "muted", text: "No extra folio charges yet." }),
+            el(
+              "div",
+              { style: "padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:14px;background:var(--surface-alt, #f8fafc)" },
+              el("strong", { style: "display:block;margin-bottom:8px", text: "Charge Hotel Service" }),
+              el(
+                "div",
+                { className: "form-grid" },
+                el("div", { className: "field" }, el("label", { text: "Hotel Service" }), svcSelect),
+                el("div", { className: "field" }, el("label", { text: "Quantity" }), svcQtyIn),
+                el("div", { className: "field" }, el("label", { text: "Note" }), svcNoteIn)
+              ),
+              el("div", { className: "row-between", style: "margin-top:10px" }, svcSubtotalEl, addSvcBtn)
+            ),
             el(
               "div",
               { className: "form-grid" },
