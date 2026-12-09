@@ -8,6 +8,8 @@
     isoDateOffset,
     formatDateTime,
     hotelCoverSvg,
+    resolveHotelImageUrl,
+    hotelPrimaryImage,
     showToast,
     apiRequest,
     openModal,
@@ -29,6 +31,53 @@
   };
 
   let tripsFilter = "ALL";
+
+  function openHotelGalleryModal(hotel, startIndex = 0) {
+    const urls = Array.isArray(hotel?.image_urls) && hotel.image_urls.length
+      ? hotel.image_urls.map((u) => resolveHotelImageUrl(u))
+      : [hotelPrimaryImage(hotel)];
+    let currentIndex = Math.max(0, Math.min(startIndex, urls.length - 1));
+
+    const mainImg = el("img", { className: "gallery-modal-main", src: urls[currentIndex], alt: hotel.name });
+    const counterBadge = el("span", { className: "muted", text: `${currentIndex + 1} / ${urls.length}` });
+    const prevBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "← Trước" });
+    const nextBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Tiếp →" });
+    const thumbButtons = urls.map((src, idx) =>
+      el(
+        "button",
+        {
+          type: "button",
+          className: `gallery-modal-thumb-btn${idx === currentIndex ? " active" : ""}`,
+          onClick: () => setSlide(idx),
+        },
+        el("img", { className: "gallery-modal-thumb", src, alt: `${hotel.name} ${idx + 1}` })
+      )
+    );
+
+    function setSlide(idx) {
+      currentIndex = (idx + urls.length) % urls.length;
+      mainImg.src = urls[currentIndex];
+      counterBadge.textContent = `${currentIndex + 1} / ${urls.length}`;
+      thumbButtons.forEach((btn, i) => btn.classList.toggle("active", i === currentIndex));
+    }
+
+    prevBtn.onclick = () => setSlide(currentIndex - 1);
+    nextBtn.onclick = () => setSlide(currentIndex + 1);
+
+    openModal(
+      `${hotel.name} — Thư viện ảnh`,
+      el(
+        "div",
+        { className: "gallery-modal-body" },
+        mainImg,
+        urls.length > 1
+          ? el("div", { className: "row-between", style: "margin-top:10px" }, prevBtn, counterBadge, nextBtn)
+          : null,
+        urls.length > 1 ? el("div", { className: "gallery-modal-thumbs" }, thumbButtons) : null
+      ),
+      { wide: true }
+    );
+  }
 
   function hotelStarRating(rating) {
     const stars = Number(rating);
@@ -417,7 +466,7 @@
       el(
         "aside",
         { className: "booking-summary" },
-        el("img", { className: "booking-summary-cover", src: hotelCoverSvg(hotel.name, hotel.city), alt: hotel.name }),
+        el("img", { className: "booking-summary-cover", src: hotelPrimaryImage(hotel), alt: hotel.name }),
         el("div", { className: "booking-summary-body" },
           el("strong", { className: "booking-hotel-name", text: hotel.name }),
           el("div", { className: "muted" },
@@ -496,17 +545,45 @@
       );
     });
 
+    const urls = Array.isArray(hotel.image_urls) ? hotel.image_urls.filter(Boolean) : [];
+    const coverImg = el("img", {
+      className: "hotel-result-cover",
+      src: hotelPrimaryImage(hotel),
+      alt: hotel.name,
+      style: "cursor:pointer",
+      title: "Xem thư viện ảnh khách sạn",
+      onClick: () => openHotelGalleryModal(hotel, 0),
+    });
+    const thumbStrip = urls.length > 1
+      ? el(
+          "div",
+          { className: "hotel-photo-strip" },
+          urls.slice(0, 4).map((u, idx) =>
+            el("img", {
+              className: `hotel-photo-thumb${idx === 0 ? " active" : ""}`,
+              src: resolveHotelImageUrl(u),
+              alt: `${hotel.name} ${idx + 1}`,
+              onClick: () => {
+                coverImg.src = resolveHotelImageUrl(u);
+                Array.from(thumbStrip.children).forEach((node, i) => node.classList.toggle("active", i === idx));
+              },
+            })
+          )
+        )
+      : null;
+
     return el(
       "article",
       { className: "hotel-result-card" },
       el(
         "div",
         { className: "hotel-result-head" },
-        el("img", {
-          className: "hotel-result-cover",
-          src: hotelCoverSvg(hotel.name, hotel.city),
-          alt: hotel.name,
-        }),
+        el(
+          "div",
+          { className: "hotel-result-cover-box" },
+          coverImg,
+          thumbStrip
+        ),
         el(
           "div",
           { className: "hotel-result-meta" },
@@ -599,11 +676,17 @@
         }
         const grid = el("div", { className: "hotel-featured-grid" });
         hotels.forEach((h) => {
+          const photoCount = Array.isArray(h.image_urls) ? h.image_urls.filter(Boolean).length : 0;
           grid.appendChild(
             el(
               "div",
               { className: "property-card" },
-              el("img", { className: "property-cover", src: hotelCoverSvg(h.name, h.city), alt: h.name }),
+              el(
+                "div",
+                { className: "property-cover-wrap", onClick: () => openHotelGalleryModal(h, 0), style: "cursor:pointer" },
+                el("img", { className: "property-cover", src: hotelPrimaryImage(h), alt: h.name }),
+                photoCount > 0 ? el("span", { className: "photo-count-badge", text: `${photoCount} ảnh` }) : null
+              ),
               el(
                 "div",
                 { className: "property-body" },

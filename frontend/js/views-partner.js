@@ -6,6 +6,7 @@
     badge,
     formatVnd,
     isoDateOffset,
+    resolveHotelImageUrl,
     showToast,
     apiRequest,
     openModal,
@@ -701,6 +702,7 @@
 
     const tabs = [
       ["rooms", "Rooms & Units"],
+      ["photos", "Photos"],
       ["rates", "Rate Plans"],
       ["calendar", "Calendar & Allotment"],
       ["services", "Hotel Services"],
@@ -1137,6 +1139,150 @@
                   )
                 )
               : el("div", { className: "empty-state", text: "No bookings match this filter." })
+          )
+        );
+      } else if (partnerTab === "photos") {
+        const freshHotel = await apiRequest("GET", `/api/v1/hotels/${hotel.hotel_id}`);
+        const urls = Array.isArray(freshHotel.image_urls) ? [...freshHotel.image_urls] : [];
+        const fileInput = el("input", {
+          type: "file",
+          accept: "image/jpeg,image/png,image/webp",
+          multiple: true,
+        });
+        const uploadBtn = el("button", { type: "button", className: "btn btn-primary btn-sm", text: "Upload Photos" });
+        uploadBtn.onclick = async () => {
+          const files = Array.from(fileInput.files || []);
+          if (!files.length) {
+            showToast("Please choose at least one image file.", "error");
+            return;
+          }
+          uploadBtn.disabled = true;
+          try {
+            let uploadedCount = 0;
+            for (const f of files) {
+              const fd = new FormData();
+              fd.append("file", f);
+              await apiRequest("POST", `/api/v1/hotels/${hotel.hotel_id}/images`, { body: fd });
+              uploadedCount += 1;
+            }
+            showToast(`Uploaded ${uploadedCount} hotel photo(s).`, "success");
+            renderSubTab();
+          } finally {
+            uploadBtn.disabled = false;
+          }
+        };
+
+        const urlInput = el("input", { type: "url", placeholder: "https://example.com/hotel-photo.jpg" });
+        const addUrlBtn = el("button", { type: "button", className: "btn btn-secondary btn-sm", text: "Add Image URL" });
+        addUrlBtn.onclick = async () => {
+          const rawUrl = urlInput.value.trim();
+          if (!/^https?:\/\/\S+/i.test(rawUrl)) {
+            showToast("Please enter a valid http(s):// image URL.", "error");
+            return;
+          }
+          if (urls.length >= 12) {
+            showToast("Maximum 12 images allowed per hotel.", "error");
+            return;
+          }
+          addUrlBtn.disabled = true;
+          try {
+            await apiRequest("PATCH", `/api/v1/hotels/${hotel.hotel_id}`, {
+              body: { image_urls: [...urls, rawUrl] },
+            });
+            showToast("Image URL added.", "success");
+            renderSubTab();
+          } finally {
+            addUrlBtn.disabled = false;
+          }
+        };
+
+        const uploadPrefix = `/api/v1/hotels/${hotel.hotel_id}/images/`;
+        tabContent.replaceChildren(
+          el(
+            "div",
+            { className: "card" },
+            el(
+              "div",
+              { className: "card-header" },
+              el("h2", { className: "card-title", text: `Property Photos (${urls.length}/12)` }),
+              el("span", { className: "muted", text: "First image is used as the primary hotel cover on Explore & Search." })
+            ),
+            el(
+              "div",
+              { className: "form-grid", style: "margin-bottom:16px" },
+              el(
+                "div",
+                { className: "field" },
+                el("label", { text: "Upload JPG / PNG / WebP (max 5 MB each)" }),
+                el("div", { className: "row-gap-sm" }, fileInput, uploadBtn)
+              ),
+              el(
+                "div",
+                { className: "field" },
+                el("label", { text: "Or add external image URL" }),
+                el("div", { className: "row-gap-sm" }, urlInput, addUrlBtn)
+              )
+            ),
+            urls.length
+              ? el(
+                  "div",
+                  { className: "partner-photo-grid" },
+                  urls.map((imgUrl, idx) => {
+                    const isLocalUpload = String(imgUrl).startsWith(uploadPrefix);
+                    const fileName = isLocalUpload ? String(imgUrl).slice(uploadPrefix.length) : "";
+                    return el(
+                      "div",
+                      { className: "partner-photo-card" },
+                      el("img", {
+                        className: "partner-photo-thumb",
+                        src: resolveHotelImageUrl(imgUrl),
+                        alt: `${hotel.name} photo ${idx + 1}`,
+                      }),
+                      el(
+                        "div",
+                        { className: "partner-photo-meta" },
+                        idx === 0 ? badge("Cover Photo", "success") : badge(`Photo #${idx + 1}`, "neutral"),
+                        el(
+                          "div",
+                          { className: "row-gap-sm" },
+                          idx > 0
+                            ? el("button", {
+                                type: "button",
+                                className: "btn btn-secondary btn-sm",
+                                text: "Set as Cover",
+                                onClick: async () => {
+                                  const reordered = [imgUrl, ...urls.filter((_, j) => j !== idx)];
+                                  await apiRequest("PATCH", `/api/v1/hotels/${hotel.hotel_id}`, {
+                                    body: { image_urls: reordered },
+                                  });
+                                  showToast("Primary cover photo updated.", "success");
+                                  renderSubTab();
+                                },
+                              })
+                            : null,
+                          el("button", {
+                            type: "button",
+                            className: "btn btn-danger btn-sm",
+                            text: "Remove",
+                            onClick: async () => {
+                              if (isLocalUpload && fileName) {
+                                await apiRequest("DELETE", `/api/v1/hotels/${hotel.hotel_id}/images/${encodeURIComponent(fileName)}`);
+                              } else {
+                                const remaining = urls.filter((_, j) => j !== idx);
+                                await apiRequest("PATCH", `/api/v1/hotels/${hotel.hotel_id}`, {
+                                  body: { image_urls: remaining },
+                                });
+                              }
+                              showToast("Photo removed.", "info");
+                              renderSubTab();
+                            },
+                          })
+                        )
+                      )
+                    );
+                  })
+                )
+              : el("div", { className: "empty-state", text: "No property photos assigned yet. Upload images above to showcase this hotel." })
           )
         );
       } else if (partnerTab === "staff") {

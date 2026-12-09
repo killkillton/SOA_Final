@@ -123,6 +123,8 @@ services:
       VAT_RATE: ${VAT_RATE:-0.10}
     ports:
       - "${ROOM_INVENTORY_SERVICE_PORT:-8002}:8002"
+    volumes:
+      - room_media_data:/app/media
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health')"]
       interval: 10s
@@ -392,6 +394,7 @@ volumes:
   redis_data:
   redisinsight_data:
   rabbitmq_data:
+  room_media_data:
 
 networks:
   hotel_booking_net:

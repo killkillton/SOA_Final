@@ -1,8 +1,9 @@
+from pathlib import Path
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -168,6 +169,7 @@ def create_hotel(db: Session, actor: AuthUser, payload: HotelCreateRequest) -> H
         check_out_time=payload.check_out_time,
         vat_rate=payload.vat_rate,
         status=HotelStatus.PENDING,
+        image_urls=list(payload.image_urls or []),
     )
     db.add(hotel)
     db.commit()
@@ -541,6 +543,7 @@ def _get_active_hotels_in_city(db: Session, city: str) -> list[dict]:
             "check_in_time": h.check_in_time.isoformat(),
             "check_out_time": h.check_out_time.isoformat(),
             "vat_rate": str(h.vat_rate) if h.vat_rate is not None else None,
+            "image_urls": list(h.image_urls or []),
         }
         for h in hotels
     ]
@@ -668,6 +671,7 @@ def search_available_rooms(
                 star_rating=h["star_rating"],
                 check_in_time=time.fromisoformat(h["check_in_time"]),
                 check_out_time=time.fromisoformat(h["check_out_time"]),
+                image_urls=list(h.get("image_urls") or []),
                 room_types=rt_results,
             )
         )
@@ -1070,3 +1074,111 @@ def get_hotel_service_internal(
             detail="Hotel service not found for this hotel",
         )
     return svc
+
+
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_IMAGE_CONTENT_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+MAX_HOTEL_IMAGES = 12
+
+
+def _hotel_media_dir(hotel_id: uuid.UUID) -> Path:
+    return Path(settings.media_root).resolve() / "hotels" / str(hotel_id)
+
+
+def _validate_safe_filename(filename: str) -> str:
+    clean = Path(filename).name
+    if not clean or clean != filename or ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image filename")
+    return clean
+
+
+def upload_hotel_image(
+    db: Session,
+    hotel_id: uuid.UUID,
+    actor: AuthUser,
+    file: UploadFile,
+) -> Hotel:
+    hotel = _get_hotel_or_404(db, hotel_id)
+    ensure_hotel_owner_or_admin(hotel, actor)
+
+    current_urls = list(hotel.image_urls or [])
+    if len(current_urls) >= MAX_HOTEL_IMAGES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Maximum {MAX_HOTEL_IMAGES} images allowed per hotel",
+        )
+
+    orig_name = file.filename or ""
+    ext = Path(orig_name).suffix.lower()
+    ctype = (file.content_type or "").lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        if ctype in ("image/jpeg", "image/jpg"):
+            ext = ".jpg"
+        elif ctype == "image/png":
+            ext = ".png"
+        elif ctype == "image/webp":
+            ext = ".webp"
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported image format. Allowed: jpg, jpeg, png, webp",
+            )
+    if ctype and not ctype.startswith("image/") and ctype != "application/octet-stream":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File must be an image")
+
+    raw = file.file.read(settings.max_image_size_bytes + 1)
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded image file is empty")
+    if len(raw) > settings.max_image_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Image exceeds maximum size of {settings.max_image_size_bytes // (1024 * 1024)} MB",
+        )
+
+    target_dir = _hotel_media_dir(hotel.hotel_id)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}{ext}"
+    (target_dir / stored_name).write_bytes(raw)
+
+    public_url = f"/api/v1/hotels/{hotel.hotel_id}/images/{stored_name}"
+    hotel.image_urls = current_urls + [public_url]
+    db.commit()
+    db.refresh(hotel)
+    invalidate_city_hotels_cache(hotel.city)
+    return hotel
+
+
+def get_hotel_image_path(hotel_id: uuid.UUID, filename: str) -> Path:
+    safe_name = _validate_safe_filename(filename)
+    path = _hotel_media_dir(hotel_id) / safe_name
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
+    return path
+
+
+def delete_hotel_image(
+    db: Session,
+    hotel_id: uuid.UUID,
+    actor: AuthUser,
+    filename: str,
+) -> Hotel:
+    hotel = _get_hotel_or_404(db, hotel_id)
+    ensure_hotel_owner_or_admin(hotel, actor)
+    safe_name = _validate_safe_filename(filename)
+
+    target_url = f"/api/v1/hotels/{hotel.hotel_id}/images/{safe_name}"
+    current_urls = list(hotel.image_urls or [])
+    new_urls = [u for u in current_urls if u != target_url]
+
+    file_path = _hotel_media_dir(hotel.hotel_id) / safe_name
+    if len(new_urls) == len(current_urls) and not file_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found on hotel")
+
+    if file_path.is_file():
+        file_path.unlink(missing_ok=True)
+
+    hotel.image_urls = new_urls
+    db.commit()
+    db.refresh(hotel)
+    invalidate_city_hotels_cache(hotel.city)
+    return hotel

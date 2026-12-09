@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -89,6 +90,12 @@ class Hotel(TimestampMixin, Base):
         Enum(HotelStatus, name="hotel_status"),
         nullable=False,
         default=HotelStatus.PENDING,
+    )
+    image_urls: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
     )
 
 

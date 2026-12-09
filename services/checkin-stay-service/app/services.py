@@ -1117,6 +1117,33 @@ def _primary_guest_names_by_stay(db: Session, stay_ids: list[uuid.UUID]) -> dict
     return result
 
 
+def _vn_date(dt: datetime | None) -> date | None:
+    if dt is None:
+        return None
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return aware.astimezone(VN_TZ).date()
+
+
+def _is_daily_arrival_and_departure(
+    stay: Stay,
+    ci: date | None,
+    co: date | None,
+    eff_date: date,
+) -> tuple[bool, bool]:
+    if stay.status in (StayStatus.CANCELLED, StayStatus.NO_SHOW):
+        return False, False
+    actual_co = _vn_date(stay.actual_check_out_at)
+    is_arrival = ci == eff_date and stay.status in (
+        StayStatus.WAITING,
+        StayStatus.CHECKED_IN,
+        StayStatus.CHECKED_OUT,
+    )
+    is_departure = (co == eff_date and stay.status in (StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT)) or (
+        stay.status == StayStatus.CHECKED_OUT and actual_co == eff_date
+    )
+    return is_arrival, is_departure
+
+
 def _compute_staff_ops_summary(
     today_vn: date,
     rooms: list[dict],
@@ -1141,9 +1168,10 @@ def _compute_staff_ops_summary(
             continue
         ci = _parse_iso_date(bk.get("check_in_date"))
         co = _parse_iso_date(bk.get("check_out_date"))
-        if ci == today_vn and s.status in (StayStatus.WAITING, StayStatus.CHECKED_IN):
+        is_arrival, is_departure = _is_daily_arrival_and_departure(s, ci, co, today_vn)
+        if is_arrival:
             arrivals_today += 1
-        if co == today_vn and s.status in (StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT):
+        if is_departure:
             departures_today += 1
 
     return StaffOpsSummary(
@@ -1248,7 +1276,8 @@ def get_staff_room_rack(
     eff_end = eff_start + timedelta(days=eff_days)
     dates = [eff_start + timedelta(days=i) for i in range(eff_days)]
 
-    query_start = min(eff_start, today_vn)
+    # Subtract 1 day because booking-service filters with strict check_out_date > start_date.
+    query_start = min(eff_start, today_vn) - timedelta(days=1)
     query_end = max(eff_end, today_vn + timedelta(days=1))
 
     rooms = list_hotel_physical_rooms_internal(hotel_id)
@@ -1849,8 +1878,7 @@ def get_staff_daily_operations(
         if ci is None or co is None:
             continue
 
-        is_arrival = ci == eff_date and s.status in (StayStatus.WAITING, StayStatus.CHECKED_IN)
-        is_departure = co == eff_date and s.status in (StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT)
+        is_arrival, is_departure = _is_daily_arrival_and_departure(s, ci, co, eff_date)
         if not is_arrival and not is_departure:
             continue
 
@@ -1892,7 +1920,9 @@ def get_staff_daily_operations(
     departure_items.sort(key=lambda item: (0 if item.stay_status == StayStatus.CHECKED_IN else 1, item.booking_code))
 
     pending_checkin_count = sum(1 for item in arrival_items if item.stay_status == StayStatus.WAITING)
-    checked_in_count = sum(1 for item in arrival_items if item.stay_status == StayStatus.CHECKED_IN)
+    checked_in_count = sum(
+        1 for item in arrival_items if item.stay_status in (StayStatus.CHECKED_IN, StayStatus.CHECKED_OUT)
+    )
     due_out_count = sum(1 for item in departure_items if item.stay_status == StayStatus.CHECKED_IN)
     checked_out_count = sum(1 for item in departure_items if item.stay_status == StayStatus.CHECKED_OUT)
 

@@ -1279,3 +1279,23 @@ def test_staff_daily_operations_arrivals_departures_and_isolation(load_service, 
         assert tmrw["departures"]["total"] == 1  # BK-AIN is CHECKED_IN and due out tomorrow (BK-AWAIT is still WAITING)
         assert tmrw["departures"]["items"][0]["booking_code"] == "BK-AIN"
         assert tmrw["room_counts"]["occupancy_pct"] == 50.0
+
+        # Same-day / early check-out of BK-AIN today: Arrivals Today stays 2, Departures Today becomes 3, In-House becomes 1.
+        assert (
+            svc.client.post(f"/api/v1/stays/{st_arr_in['stay_id']}/check-out", json={"waive_late_fee": True}).status_code
+            == 200
+        )
+        rooms_payload[0]["status"] = "CLEANING"
+        after_co = svc.client.get("/api/v1/staff/daily-operations").json()
+        assert after_co["arrivals"]["total"] == 2
+        assert after_co["arrivals"]["pending_checkin_count"] == 1
+        assert after_co["arrivals"]["checked_in_count"] == 1
+        assert after_co["departures"]["total"] == 3
+        assert after_co["departures"]["due_out_count"] == 1
+        assert after_co["departures"]["checked_out_count"] == 2
+        assert after_co["in_house_count"] == 1
+
+        rack = svc.client.get("/api/v1/staff/room-rack").json()
+        assert rack["summary"]["arrivals_today"] == 2
+        assert rack["summary"]["departures_today"] == 3
+        assert rack["summary"]["in_house_count"] == 1

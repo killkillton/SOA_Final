@@ -269,6 +269,11 @@ def seed_demo() -> None:
                 },
                 "approve": True,
                 "commission": "0.1500",
+                "seed_images": [
+                    "saigon-riverside-1.jpg",
+                    "saigon-riverside-2.jpg",
+                    "saigon-riverside-3.jpg",
+                ],
                 "room_types": [
                     {
                         "name": "Deluxe King",
@@ -379,6 +384,11 @@ def seed_demo() -> None:
                 },
                 "approve": True,
                 "commission": "0.1500",
+                "seed_images": [
+                    "saigon-riverside-1.jpg",
+                    "saigon-riverside-2.jpg",
+                    "saigon-riverside-3.jpg",
+                ],
                 "room_types": [
                     {
                         "name": "Ocean View Deluxe",
@@ -446,6 +456,19 @@ def seed_demo() -> None:
         for entry in catalog_spec:
             hotel = api_call(client, "POST", "/api/v1/hotels", token=PARTNER_TOKEN, json_body=entry["hotel"])
             hid = hotel["hotel_id"]
+
+            seed_media_dir = Path(__file__).resolve().parent / "seed_media"
+            for img_name in entry.get("seed_images", []):
+                img_path = seed_media_dir / img_name
+                if img_path.is_file():
+                    resp = client.post(
+                        f"{GATEWAY_URL}/api/v1/hotels/{hid}/images",
+                        headers=auth_headers(PARTNER_TOKEN),
+                        files={"file": (img_path.name, img_path.read_bytes(), "image/jpeg")},
+                        timeout=20.0,
+                    )
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"POST /api/v1/hotels/{hid}/images failed ({resp.status_code}): {resp.text}")
 
             if entry["approve"]:
                 api_call(

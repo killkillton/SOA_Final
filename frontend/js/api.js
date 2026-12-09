@@ -154,6 +154,19 @@
     return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
   }
 
+  function resolveHotelImageUrl(url) {
+    if (!url) return "";
+    const raw = String(url).trim();
+    if (raw.startsWith("/api/")) return `${state.gatewayUrl}${raw}`;
+    return raw;
+  }
+
+  function hotelPrimaryImage(hotel) {
+    const urls = Array.isArray(hotel?.image_urls) ? hotel.image_urls.filter(Boolean) : [];
+    if (urls.length) return resolveHotelImageUrl(urls[0]);
+    return hotelCoverSvg(hotel?.name || "Hotel", hotel?.city || "");
+  }
+
   function showToast(message, tone = "info") {
     const root = document.getElementById("toast-root");
     if (!root) return;
@@ -193,8 +206,12 @@
     }
     const fetchOpts = { method, headers: reqHeaders };
     if (body !== null && body !== undefined) {
-      reqHeaders["Content-Type"] = "application/json";
-      fetchOpts.body = JSON.stringify(body);
+      if (typeof FormData !== "undefined" && body instanceof FormData) {
+        fetchOpts.body = body;
+      } else {
+        reqHeaders["Content-Type"] = "application/json";
+        fetchOpts.body = JSON.stringify(body);
+      }
     }
 
     let resp;
@@ -367,6 +384,8 @@
     setChildren,
     badge,
     hotelCoverSvg,
+    resolveHotelImageUrl,
+    hotelPrimaryImage,
     showToast,
     apiRequest,
     apiDownload,

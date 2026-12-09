@@ -444,3 +444,82 @@ def test_hotel_services_crud_and_multi_tenant_isolation(load_service):
         assert upd.status_code == 200
         assert upd.json()["unit_price"] == 300_000
         assert upd.json()["is_active"] is False
+
+
+def test_hotel_image_upload_reorder_and_delete(load_service, tmp_path, monkeypatch):
+    with load_service("services/room-inventory-service") as svc:
+        monkeypatch.setattr("app.config.settings.media_root", str(tmp_path))
+        data = _seed_active_hotel_and_inventory(svc)
+        hotel_id = data["hotel_id"]
+
+        # Non-image or empty upload is rejected.
+        bad = svc.client.post(
+            f"/api/v1/hotels/{hotel_id}/images",
+            files={"file": ("notes.txt", b"not an image", "text/plain")},
+        )
+        assert bad.status_code == 400
+
+        # Partner uploads two photos.
+        up1 = svc.client.post(
+            f"/api/v1/hotels/{hotel_id}/images",
+            files={"file": ("pool.jpg", b"\xff\xd8\xff\xe0fake-jpeg-1", "image/jpeg")},
+        )
+        assert up1.status_code == 201
+        urls1 = up1.json()["image_urls"]
+        assert len(urls1) == 1
+
+        up2 = svc.client.post(
+            f"/api/v1/hotels/{hotel_id}/images",
+            files={"file": ("exterior.jpg", b"\xff\xd8\xff\xe0fake-jpeg-2", "image/jpeg")},
+        )
+        assert up2.status_code == 201
+        urls2 = up2.json()["image_urls"]
+        assert len(urls2) == 2
+
+        # Another partner cannot upload or delete on this hotel.
+        svc.set_actor(role="HOTEL_PARTNER", email="other@hotel.vn")
+        assert (
+            svc.client.post(
+                f"/api/v1/hotels/{hotel_id}/images",
+                files={"file": ("hack.jpg", b"\xff\xd8\xff\xe0x", "image/jpeg")},
+            ).status_code
+            == 403
+        )
+
+        # Public image GET and search visibility.
+        svc.set_actor(role="CUSTOMER")
+        fetched = svc.client.get(urls2[0])
+        assert fetched.status_code == 200
+        assert fetched.content == b"\xff\xd8\xff\xe0fake-jpeg-1"
+
+        search_res = svc.client.get(
+            "/api/v1/search/rooms",
+            params={
+                "city": "Ho Chi Minh",
+                "check_in_date": data["checkin"].isoformat(),
+                "check_out_date": data["checkout"].isoformat(),
+                "rooms_count": 1,
+                "num_adults": 2,
+                "num_children": 0,
+            },
+        )
+        assert search_res.status_code == 200
+        assert search_res.json()[0]["image_urls"] == urls2
+
+        # Original partner reorders cover photo and deletes the other photo.
+        svc.set_actor(role="HOTEL_PARTNER", email="partner@hotel.vn")
+        # Lookup partner_user_id from hotel detail via admin to match owner
+        svc.set_actor(role="ADMIN")
+        hotel_obj = svc.client.get(f"/api/v1/hotels/{hotel_id}").json()
+        svc.set_actor(role="HOTEL_PARTNER", user_id=uuid.UUID(hotel_obj["partner_user_id"]))
+
+        reordered = [urls2[1], urls2[0]]
+        patch_resp = svc.client.patch(f"/api/v1/hotels/{hotel_id}", json={"image_urls": reordered})
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["image_urls"] == reordered
+
+        fname_to_delete = urls2[0].rsplit("/", 1)[-1]
+        del_resp = svc.client.delete(f"/api/v1/hotels/{hotel_id}/images/{fname_to_delete}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["image_urls"] == [urls2[1]]
+        assert svc.client.get(urls2[0]).status_code == 404

@@ -24,6 +24,7 @@ class HotelCreateRequest(BaseModel):
     check_out_time: time = time(12, 0)
     vat_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("0.20"))
     partner_user_id: uuid.UUID | None = None
+    image_urls: list[str] = Field(default_factory=list)
 
 
 class HotelUpdateRequest(BaseModel):
@@ -35,6 +36,7 @@ class HotelUpdateRequest(BaseModel):
     check_in_time: time | None = None
     check_out_time: time | None = None
     vat_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("0.20"))
+    image_urls: list[str] | None = None
 
 
 class HotelStatusUpdateRequest(BaseModel):
@@ -60,6 +62,7 @@ class HotelResponse(BaseModel):
     commission_rate: Decimal
     vat_rate: Decimal | None
     status: HotelStatus
+    image_urls: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime | None
 
@@ -243,6 +246,7 @@ class HotelSearchResult(BaseModel):
     star_rating: int | None
     check_in_time: time
     check_out_time: time
+    image_urls: list[str] = Field(default_factory=list)
     room_types: list[RoomTypeSearchResult]
 
 

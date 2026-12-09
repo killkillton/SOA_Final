@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     hold_ttl_minutes: int = 15
     hotel_cache_ttl_seconds: int = 900
     room_lock_ttl_ms: int = 5000
+    media_root: str = "/app/media"
+    max_image_size_bytes: int = 5 * 1024 * 1024
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
